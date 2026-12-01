@@ -281,12 +281,41 @@ mod tests {
         }
     }
 
+    /// `(REQ|DD|SR|VER)-[A-Z0-9-]+` anywhere, inside a word included: the
+    /// pattern jig's cli-help check applies.
+    fn cites_an_artifact_id(s: &str) -> bool {
+        ["REQ-", "DD-", "SR-", "VER-"].iter().any(|prefix| {
+            s.match_indices(prefix).any(|(i, _)| {
+                s[i + prefix.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            })
+        })
+    }
+
+    #[test]
+    fn the_id_pattern_matches_what_jig_matches() {
+        for hit in [
+            "(DD-032)",
+            "REQ-CIGATE-001",
+            "xREQ-A",
+            "SR-12",
+            "VER-SEED-001",
+            "a(REQ-KEYROLES-001).",
+        ] {
+            assert!(cites_an_artifact_id(hit), "{hit}");
+        }
+        for miss in ["DD-", "REQ-x", "--key <FILE>", "SHA256SUMS", "line-index"] {
+            assert!(!cites_an_artifact_id(miss), "{miss}");
+        }
+    }
+
     #[test]
     fn descriptions_name_no_requirement_issue_or_decision() {
         // The reader of --help has no rivet graph and no issue tracker.
         let pat = |s: &str| {
-            s.contains("REQ-")
-                || s.contains("DD-0")
+            cites_an_artifact_id(s)
                 || s.contains("varve#")
                 || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
                     .any(|w| w.starts_with('#') && w.len() > 1)
