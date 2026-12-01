@@ -72,7 +72,7 @@ enum Cmd {
     ///
     /// Changes nothing — not the pin, not the store, not the rollback mark.
     Outdated {
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -92,7 +92,7 @@ enum Cmd {
         from: String,
         /// The layer being moved TO, e.g. `2026.09.15`.
         to: String,
-        /// Machine-readable output — the only producer of delta data (DD-032).
+        /// Machine-readable output — the only producer of delta data.
         #[arg(long)]
         json: bool,
     },
@@ -139,18 +139,18 @@ enum Cmd {
         all: bool,
         /// Also check a project's Cargo lockfile against the pinned layer's
         /// `crate` entries: a package the layer pins must resolve to the same
-        /// version and bytes, or verify fails (REQ-LOCKPIN-001). varve cannot
+        /// version and bytes, or verify fails. varve cannot
         /// intercept a build — this is asserted agreement, not dispatch.
         #[arg(long = "lockfile", value_name = "FILE")]
         lockfile: Option<PathBuf>,
         /// Also check a committed export directory against the current pin: its
         /// `.varve-export.json` stamp must name the layer the pin resolves to,
-        /// or verify fails (REQ-EXPORT-SYNC-001). Repeatable; run it in CI so a
+        /// or verify fails. Repeatable; run it in CI so a
         /// stale vendored tree cannot slip through.
         #[arg(long = "export", value_name = "DIR")]
         export: Vec<PathBuf>,
         /// Report where verify spent its time — read, hash, signature,
-        /// manifest — on STDERR (REQ-VERIFYSTREAM-001 clause 2). Nothing is
+        /// manifest — on STDERR. Nothing is
         /// checked differently; this only says where the time went, so the
         /// next optimisation is chosen from a measurement rather than a guess.
         #[arg(long)]
@@ -174,13 +174,13 @@ enum Cmd {
         #[arg(long, value_name = "TRIPLE")]
         platform: Option<String>,
         /// Overwrite a destination that already carries referrers, destroying
-        /// them (REQ-NODESTROY-001). Without this, archiving over a layout
+        /// them. Without this, archiving over a layout
         /// that holds a line-status or attestations is REFUSED.
         #[arg(long)]
         force: bool,
         /// Archive even though this core cached no baseline line-status — the
         /// consumer's `varve status` will then fail for as long as they hold
-        /// the archive, and a yank can never reach them (REQ-NOSILENT-001).
+        /// the archive, and a yank can never reach them.
         #[arg(long)]
         allow_no_status: bool,
     },
@@ -227,7 +227,7 @@ enum Cmd {
         /// touching the checked-in pin.
         #[arg(long, value_name = "LAYER")]
         varve: Option<String>,
-        /// Run with TOOL at VERSION for this one command (REQ-RUNWITH-001):
+        /// Run with TOOL at VERSION for this one command:
         /// resolved among layers ALREADY INSTALLED from the pin's realm (never
         /// fetched) and applied as an in-memory `[toolchain.override.TOOL]`,
         /// with every refusal an override has. Nothing persists. Repeatable,
@@ -261,7 +261,7 @@ enum Cmd {
         issued_at: String,
         /// The layer's `layer.toml`. When it composes other layers, the
         /// horizon is capped at the earliest window among them, read from each
-        /// include's own realm (REQ-COMPOSEWINDOW-001).
+        /// include's own realm.
         #[arg(long)]
         manifest: Option<PathBuf>,
         /// Promise support past an include's window anyway, for this reason.
@@ -346,7 +346,7 @@ enum Cmd {
         /// The realm's root-signed delegation (a DSSE envelope, from `varve
         /// sign-delegation`). Given it, this command signs as the role it
         /// belongs to and REFUSES, before signing, a key not delegated to
-        /// that role (REQ-KEYROLES-001). Without it the command signs exactly
+        /// that role. Without it the command signs exactly
         /// as before: the right setting for a realm declaring no roles.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
@@ -358,12 +358,12 @@ enum Cmd {
         tools: Vec<String>,
         /// Machine-readable result on stdout. A pipeline needs the layer's
         /// manifest digest; before this it had to scrape it out of a prose
-        /// sentence (REQ-CIGATE-001).
+        /// sentence.
         #[arg(long)]
         json: bool,
         /// Overwrite an `--out` that already carries referrers, destroying
         /// them. Without this, depositing into a used layout is REFUSED
-        /// (REQ-NODESTROY-001) — it used to drop the line-status, line-index
+        /// — it used to drop the line-status, line-index
         /// and attestations and report success.
         #[arg(long)]
         force: bool,
@@ -375,7 +375,7 @@ enum Cmd {
     /// instead of trust on first use.
     ExportBazel {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory for the per-tool JSON registries.
@@ -389,7 +389,7 @@ enum Cmd {
     /// against varve-signed crates.
     ExportCargo {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory (holds `registry/` and `.cargo/config.toml`).
@@ -403,7 +403,7 @@ enum Cmd {
     /// are not yet emitted.
     ExportCratesVendor {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory (holds `vendor/` and `.cargo/config.toml`).
@@ -417,7 +417,7 @@ enum Cmd {
     /// varve's verified bytes by sha256.
     ExportBazelDistdir {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output distdir directory.
@@ -431,7 +431,7 @@ enum Cmd {
     /// rather than whatever the marketplace serves today.
     ExportVsix {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory for the `.vsix` files.
@@ -450,7 +450,7 @@ enum Cmd {
     /// another tool, with an error about an interface.
     ExportWit {
         /// Layer to export from, e.g. `2026.09.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory. This is the `root` a `wkg` local registry points
@@ -482,7 +482,7 @@ enum Cmd {
     /// refused naming both, and nothing is written.
     ExportZephyrModules {
         /// Layer to export, e.g. `2026.11.0`. Defaults to the resolved project
-        /// pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory: holds one directory per module and the CMake
@@ -506,7 +506,7 @@ enum Cmd {
     /// destination that does not fit is refused BEFORE anything is written.
     ExportSdk {
         /// Layer to export, e.g. `2026.08.0`. Defaults to the resolved
-        /// project pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// project pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory — the path the tree is RELOCATED to, and therefore
@@ -533,7 +533,7 @@ enum Cmd {
     /// worse than a question.
     ExportDocs {
         /// Layer to export, e.g. `2026.09.3`. Defaults to the resolved project
-        /// pin, so the export tracks the pin (REQ-EXPORT-SYNC-001).
+        /// pin, so the export tracks the pin.
         #[arg(long)]
         layer: Option<String>,
         /// Output directory.
@@ -611,7 +611,7 @@ enum Cmd {
         /// The realm's root-signed delegation (a DSSE envelope, from `varve
         /// sign-delegation`). Given it, this command signs as the role it
         /// belongs to and REFUSES, before signing, a key not delegated to
-        /// that role (REQ-KEYROLES-001). Without it the command signs exactly
+        /// that role. Without it the command signs exactly
         /// as before: the right setting for a realm declaring no roles.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
@@ -621,13 +621,13 @@ enum Cmd {
         /// (CI) Also ATTACH the statement and the attestation bytes to a
         /// deposit layout as referrer artifacts, so the evidence travels with
         /// the layer through a registry push, an `archive`, and an offline
-        /// install (REQ-ATTEST-002). Without this the statement exists and
+        /// install. Without this the statement exists and
         /// reaches nobody — the mirror-boundary gap where bandersnatch,
         /// Verdaccio and every github.com-hosted BCR attestation drop the
         /// evidence and no error says so.
         #[arg(long = "attach-to", value_name = "DIR")]
         attach_to: Option<PathBuf>,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -663,25 +663,24 @@ enum Cmd {
         /// The realm's root-signed delegation (a DSSE envelope, from `varve
         /// sign-delegation`). Given it, this command signs as the role it
         /// belongs to and REFUSES, before signing, a key not delegated to
-        /// that role (REQ-KEYROLES-001). Without it the command signs exactly
+        /// that role. Without it the command signs exactly
         /// as before: the right setting for a realm declaring no roles.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
         /// The realm's signed line-index envelope (from `varve sign-index`).
         /// Without it the `affected` and yank ids can only be checked for
-        /// SHAPE, and sign-status says which check it did not perform
-        /// (REQ-ADVISORY-002).
+        /// SHAPE, and sign-status says which check it did not perform.
         #[arg(long, value_name = "ENVELOPE")]
         index: Option<PathBuf>,
         /// Directories holding this line's oci-layouts (what `varve deposit
         /// --out` wrote, or a directory of them). The producer's own layers
         /// are the listing that needs no network and no published index —
-        /// `signed-index` is false by default (DD-023). Repeatable.
+        /// `signed-index` is false by default. Repeatable.
         #[arg(long = "layouts", value_name = "DIR")]
         layouts: Vec<PathBuf>,
         /// Sign an advisory naming a layer that is not deposited yet.
@@ -711,13 +710,13 @@ enum Cmd {
         /// The realm's root-signed delegation (a DSSE envelope, from `varve
         /// sign-delegation`). Given it, this command signs as the role it
         /// belongs to and REFUSES, before signing, a key not delegated to
-        /// that role (REQ-KEYROLES-001). Without it the command signs exactly
+        /// that role. Without it the command signs exactly
         /// as before: the right setting for a realm declaring no roles.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -733,7 +732,7 @@ enum Cmd {
         /// The signed line-index DSSE envelope (from `varve sign-index`).
         #[arg(long, value_name = "ENVELOPE")]
         index: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -748,17 +747,17 @@ enum Cmd {
         /// The signed line-status DSSE envelope (from `varve sign-status`).
         #[arg(long, value_name = "ENVELOPE")]
         status: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
         /// Attach an advisory naming a layer this line does not (yet) have.
         /// Without this the attach is REFUSED, because an advisory whose
-        /// `affected` id names nothing can never fire (REQ-ADVISORY-002).
+        /// `affected` id names nothing can never fire.
         #[arg(long)]
         force: bool,
         /// The realm's delegation. In a realm that declares key roles a deposit
         /// publishes NO baseline line-status (the status role is not the
-        /// depositor's), so given this the attach is REFUSED (REQ-KEYROLES-001).
+        /// depositor's), so given this the attach is REFUSED.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
     },
@@ -801,7 +800,7 @@ enum Cmd {
         key_id: String,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -823,13 +822,13 @@ enum Cmd {
         /// The realm's root-signed delegation (a DSSE envelope, from `varve
         /// sign-delegation`). Given it, this command signs as the role it
         /// belongs to and REFUSES, before signing, a key not delegated to
-        /// that role (REQ-KEYROLES-001). Without it the command signs exactly
+        /// that role. Without it the command signs exactly
         /// as before: the right setting for a realm declaring no roles.
         #[arg(long, value_name = "FILE")]
         delegation: Option<PathBuf>,
         #[arg(long, value_name = "FILE")]
         out: PathBuf,
-        /// Machine-readable result on stdout (REQ-CIGATE-001).
+        /// Machine-readable result on stdout.
         #[arg(long)]
         json: bool,
     },

@@ -291,6 +291,7 @@ mod tests {
                 || s.split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
                     .any(|w| w.starts_with('#') && w.len() > 1)
         };
+        let mut checked = 0;
         for sub in crate::Cli::command().get_subcommands() {
             let long = sub
                 .get_long_about()
@@ -298,7 +299,24 @@ mod tests {
                 .map(|a| a.to_string())
                 .unwrap_or_default();
             assert!(!pat(&long), "`{}` help cites an id: {long}", sub.get_name());
+            // Every option's help too: `--help` prints those beside the
+            // command's own text.
+            for arg in sub.get_arguments() {
+                let help = arg
+                    .get_long_help()
+                    .or(arg.get_help())
+                    .map(|h| h.to_string())
+                    .unwrap_or_default();
+                checked += 1;
+                assert!(
+                    !pat(&help),
+                    "`{} --{}` help cites an id: {help}",
+                    sub.get_name(),
+                    arg.get_long().unwrap_or(arg.get_id().as_str())
+                );
+            }
         }
+        assert!(checked >= 100, "only {checked} options were read");
     }
 
     #[test]
