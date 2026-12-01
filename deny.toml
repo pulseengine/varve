@@ -28,6 +28,27 @@ yanked = "deny"
 # and force either an in-org compiler build or unvouched bytes (DD-034).
 ignore = [
   "RUSTSEC-2023-0071",
+  # RUSTSEC-2026-0620 — wrong scalar multiplication in curve25519-dalek's
+  # AVX-512 backend, patched only in 5.1.0. varve reaches 4.1.3 through `pgp`
+  # 0.21.1 (rPGP, varve-producer) alone, via ed25519-dalek 2.x and x25519-dalek
+  # 2.x; every pgp release up to 0.21.1 requires curve25519-dalek ^4.1.3, so
+  # 5.1.0 is not reachable without leaving rPGP (measured 2026-12-01 with
+  # `cargo tree -i curve25519-dalek` and the crates.io dependency lists).
+  #
+  # WHY THIS IS ACCEPTABLE HERE: on 4.0.0-4.1.3 the AVX-512 backend is used
+  # only when the crate is built with a NIGHTLY compiler and the CPU has
+  # avx512ifma and avx512vl. varve builds and releases on stable (release.yml
+  # uses dtolnay/rust-toolchain stable; no workflow selects nightly for a
+  # shipped build), so the affected backend is never compiled in. Even where
+  # it were, the advisory's worst case for ed25519-dalek is a valid signature
+  # under an attacker-chosen key reading as INVALID — for a verifier, a
+  # refusal, not an acceptance. x25519-dalek is unaffected.
+  #
+  # EXPIRES 2027-02-22 (the fleet-wide re-check date, owner decision
+  # 2026-12-01), or sooner when a pgp release moves to
+  # curve25519-dalek 5.1: then this entry goes and the lock moves.
+  # It stops being acceptable if any varve build switches to nightly.
+  "RUSTSEC-2026-0620",
   # RUSTSEC-2026-0387 — constant-time (timing side-channel) branches in
   # `crypto-bigint` 0.5.x (subtraction, zero counting, division, Montgomery
   # multiplication, UintRef equality, BoxedMontyForm::invert), reached through
