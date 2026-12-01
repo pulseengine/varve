@@ -53,6 +53,15 @@ pub enum ReverifyError {
     },
     #[error("payload '{tool}' does not match its signed digest {digest} — its bytes were altered")]
     ToolDigestMismatch { tool: String, digest: String },
+    /// A file on disk whose entry is for another platform than the one being
+    /// verified, and whose bytes are none of the layer's signed builds for
+    /// that path. The install record is unsigned local state: it may say which
+    /// entries are expected, never excuse bytes that are present.
+    #[error(
+        "payload '{tool}' at {path} is none of the builds this layer signed for it — its bytes \
+         were altered"
+    )]
+    UnsignedBytes { tool: String, path: String },
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("io error at {path}: {source}")]
@@ -177,6 +186,7 @@ pub fn verify_installed_timed(
     let manifest = LayerManifest::parse(&payload)?;
     timing.manifest = t.elapsed();
     let mut checked = 0;
+    let mut claimed = std::collections::BTreeSet::new();
     for entry in &manifest.entries {
         if !crate::platform::entry_matches(
             entry
@@ -215,6 +225,42 @@ pub fn verify_installed_timed(
             });
         }
         checked += 1;
+        claimed.insert(path);
+    }
+    // 4. Every other payload file on disk must still be one of the layer's
+    // signed builds for its path. The platform comes from an unsigned local
+    // record, so filtering by it alone let a rewritten record skip a file
+    // that is laid down and dispatchable (found by security review of #419).
+    let mut unclaimed: std::collections::BTreeMap<std::path::PathBuf, (String, Vec<&str>)> =
+        std::collections::BTreeMap::new();
+    for entry in &manifest.entries {
+        if entry.kind() == Ok(crate::kind::PayloadKind::Layer) {
+            continue;
+        }
+        let Some(tool) = entry.annotations.get("eu.pulseengine.tool") else {
+            continue;
+        };
+        let Some(path) = store.entry_path(layer, entry) else {
+            continue;
+        };
+        if claimed.contains(&path) {
+            continue;
+        }
+        unclaimed
+            .entry(path)
+            .or_insert_with(|| (named(entry, tool), Vec::new()))
+            .1
+            .push(entry.digest.as_str());
+    }
+    for (path, (tool, digests)) in &unclaimed {
+        let (found, stage) = crate::store::digest_file_timed(path).map_err(|e| io(path, e))?;
+        timing.payloads.add(stage);
+        if !digests.contains(&found.as_str()) {
+            return Err(ReverifyError::UnsignedBytes {
+                tool: tool.clone(),
+                path: path.display().to_string(),
+            });
+        }
     }
     // A platform filter that matched nothing must not read as success.
     // `checked == 0` is only acceptable when the layer genuinely has no
@@ -375,6 +421,85 @@ mod tests {
             layer,
             verifier,
         }
+    }
+
+    /// The install record is local, unsigned state, so it may choose WHICH
+    /// entries are expected, never excuse bytes that are on disk.
+    ///
+    /// A darwin store with a tool built for darwin only: rewrite the record to
+    /// say linux, lay the shared tool's SIGNED linux bytes down so it passes
+    /// for linux, and alter the darwin-only tool. Filtering by the record
+    /// alone skipped the darwin-only entry, never hashed its file, and passed
+    /// a store whose dispatchable binary was altered (found by security review
+    /// of varve#419).
+    // rivet: verifies REQ-VERIFY-001
+    #[test]
+    fn a_payload_on_disk_is_checked_whatever_platform_the_record_names() {
+        let (sk, pk) = generate_root_keypair();
+        let linux = b"wac-linux-bytes".to_vec();
+        let mac = b"wac-darwin-bytes".to_vec();
+        let probe = b"probe-darwin-bytes".to_vec();
+        let (dl, dm, dp) = (
+            manifest_digest(&linux),
+            manifest_digest(&mac),
+            manifest_digest(&probe),
+        );
+        let payload = crate::manifest::fixtures::manifest_with_platform_tools(
+            "2026.07.0",
+            "qualified",
+            1,
+            "2026-07-31T09:14:00Z",
+            &[
+                ("wac", &dl, Some("x86_64-unknown-linux-gnu")),
+                ("wac", &dm, Some("aarch64-apple-darwin")),
+                ("probe", &dp, Some("aarch64-apple-darwin")),
+            ],
+        );
+        let envelope = sign_layer_manifest(&payload, &sk, "varve-root-1").unwrap();
+        let source = MemorySource::new()
+            .with_manifest(envelope.as_bytes())
+            .with_blob(&dl, &linux)
+            .with_blob(&dm, &mac)
+            .with_blob(&dp, &probe);
+        let pin = Pin::parse(
+            "manifest-version = 1\n[toolchain]\nchannel = \"qualified\"\nlayer = \"2026.07.0\"\n",
+            "varve.toml",
+        )
+        .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let store = Store::at(&root);
+        let mut marks = HighWaterMarks::load(&root).unwrap();
+        let verifier = PinnedKeyVerifier::from_public_key_bytes(&pk).unwrap();
+        let policy = InstallPolicy {
+            index: None,
+            now: "2026-08-07T00:00:00Z",
+            staleness_threshold_days: 90,
+            platform: "aarch64-apple-darwin",
+        };
+        let outcome = install(&pin, &source, &verifier, &store, &mut marks, &policy).unwrap();
+        let layer = store.get(&outcome.digest).unwrap().unwrap();
+        // Untouched, it verifies for the platform it was installed for.
+        assert_eq!(
+            verify_installed(&store, &layer, &verifier, "aarch64-apple-darwin").unwrap(),
+            2
+        );
+        std::fs::write(layer.root.join("bin/wac"), &linux).unwrap();
+        std::fs::write(layer.root.join("bin/probe"), b"EVIL").unwrap();
+        let err =
+            verify_installed(&store, &layer, &verifier, "x86_64-unknown-linux-gnu").unwrap_err();
+        assert!(
+            matches!(&err, ReverifyError::UnsignedBytes { tool, .. } if tool == "probe@1.0.0"
+                || tool == "probe"),
+            "got: {err}"
+        );
+        // A file that IS one of the layer's signed builds for its path passes:
+        // the darwin build of probe, beside a linux record, is not altered.
+        std::fs::write(layer.root.join("bin/probe"), &probe).unwrap();
+        assert_eq!(
+            verify_installed(&store, &layer, &verifier, "x86_64-unknown-linux-gnu").unwrap(),
+            1
+        );
     }
 
     /// A composition-only layer checks zero payloads and that is CORRECT.
