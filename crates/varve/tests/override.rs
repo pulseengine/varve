@@ -1535,6 +1535,61 @@ fn install_for_another_platform_decides_clause_four_without_the_host() {
     assert!(stderr(&a).contains("cannot add one"), "{}", stderr(&a));
 }
 
+// varve#418 (a #189 regression): `varve install --platform <other>` records the
+// platform it laid payloads down for, but `verify` checked the pinned layer and
+// every layer it composes against the HOST, hashed the other platform's bytes
+// against the host entry's digest, and reported "its bytes were altered" about
+// bytes nobody had touched. Every verify path must read the recorded platform.
+// rivet: verifies REQ-VERIFY-001
+#[test]
+fn verify_checks_a_cross_platform_install_for_the_platform_it_was_installed_for() {
+    let w = world();
+    let other = other_platform();
+    let on_other = format!(r#","eu.pulseengine.platform":"{other}""#);
+    let (base, _) = put_layer_full(
+        &w.registry,
+        &w.sk,
+        "2026.07.0",
+        "qualified",
+        &[
+            ("base", script("base-host"), ""),
+            ("base", script("base-other"), on_other.as_str()),
+        ],
+        &[],
+        &[],
+    );
+    put_layer_full(
+        &w.registry,
+        &w.sk,
+        "2026.12.0",
+        "qualified",
+        &[
+            ("synth", script("synth-host"), ""),
+            ("synth", script("synth-other"), on_other.as_str()),
+        ],
+        &[],
+        &[(base.as_str(), "2026.07.0", "acme")],
+    );
+    w.pin_layer("2026.12.0", "");
+    varve(&w)
+        .args(["install", "--platform", other])
+        .assert()
+        .success();
+    let a = varve(&w).arg("verify").assert().success();
+    let out = stdout(&a);
+    assert!(
+        out.contains("layer 2026.12.0") && out.contains("1 tool(s) match their signed digests"),
+        "{out}"
+    );
+    assert!(out.contains("  composes 2026.07.0"), "{out}");
+    assert!(
+        out.contains("verified against realm 'acme': 1 tool(s) match"),
+        "{out}"
+    );
+    let a = varve(&w).args(["verify", "--all"]).assert().success();
+    assert!(!stderr(&a).contains("altered"), "{}", stderr(&a));
+}
+
 // rivet: verifies REQ-OVERRIDE-001
 #[test]
 fn export_bazel_writes_no_registry_for_an_override_without_provenance() {

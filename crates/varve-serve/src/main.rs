@@ -181,9 +181,7 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
     // Re-verified before anything is read: serving the contents of a layer
     // varve cannot vouch for would look authoritative and be worthless.
     // varve#189: the platform this layer was installed for, not the host.
-    let host = varve_core::host_platform();
-    let plat = entry.platform.as_deref().unwrap_or(&host);
-    varve_core::verify_installed(&store, &entry, &verifier, plat)?;
+    varve_core::verify_installed(&store, &entry, &verifier, &entry.verify_platform())?;
 
     // EVERY layer of the composition, not just the pinned one. Reading only
     // the pinned layer's manifest is why this answered "layer 2026.09.1 carries
@@ -200,7 +198,7 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
         &verifier,
         &own_realm,
         &trusts,
-        &varve_core::host_platform(),
+        &entry.verify_platform(),
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     // REQ-OVERRIDE-001: each override's source layer is verified like the
@@ -210,12 +208,13 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
     for o in &resolved.overrides {
         // `resolve` refused an override installed for another platform, so
         // this is the host's, as the orientation's own check requires.
-        varve_core::verify_installed(&store, &o.layer, &verifier, &host).with_context(|| {
-            format!(
-                "override {}: layer {} {} does not verify",
-                o.tool, o.layer.layer, o.layer.digest
-            )
-        })?;
+        varve_core::verify_installed(&store, &o.layer, &verifier, &o.layer.verify_platform())
+            .with_context(|| {
+                format!(
+                    "override {}: layer {} {} does not verify",
+                    o.tool, o.layer.layer, o.layer.digest
+                )
+            })?;
         overrides.push((
             o.tool.clone(),
             varve_core::compose::ComposedLayer {

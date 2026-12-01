@@ -200,6 +200,21 @@ pub struct InstalledLayer {
     pub platform: Option<String>,
 }
 
+impl InstalledLayer {
+    /// The platform to verify this layer for: the one it was installed for,
+    /// or the host for a layer installed before that was recorded.
+    ///
+    /// One answer for every caller. varve#189 recorded the platform and taught
+    /// one export path to read it, while `verify`, `verify --all` and the
+    /// composition walk kept passing the host, and a `--platform` install was
+    /// reported as tampered again (varve#418).
+    pub fn verify_platform(&self) -> String {
+        self.platform
+            .clone()
+            .unwrap_or_else(crate::platform::host_platform)
+    }
+}
+
 /// The core store rooted at a directory (defaults to `~/.varve` in the CLI;
 /// injectable here so tests and future tools own their roots).
 #[derive(Debug, Clone)]
@@ -943,6 +958,28 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("varve-root"));
         (tmp, store)
+    }
+
+    // varve#418: the recorded platform wins over the host; without a record
+    // (a layer installed before varve#189) the host is the fallback.
+    // rivet: verifies REQ-VERIFY-001
+    #[test]
+    fn verify_platform_is_the_recorded_one_and_the_host_without_a_record() {
+        let layer = |platform: Option<&str>| InstalledLayer {
+            digest: "sha256:00".into(),
+            layer: "2026.07.0".parse().unwrap(),
+            channel: "qualified".into(),
+            root: PathBuf::from("unused"),
+            platform: platform.map(str::to_string),
+        };
+        assert_eq!(
+            layer(Some("riscv64-unknown-linux-gnu")).verify_platform(),
+            "riscv64-unknown-linux-gnu"
+        );
+        assert_eq!(
+            layer(None).verify_platform(),
+            crate::platform::host_platform()
+        );
     }
 
     // rivet: verifies REQ-COEXIST-001
