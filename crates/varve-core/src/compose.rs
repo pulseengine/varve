@@ -499,6 +499,32 @@ fn fix_for(
 
 #[cfg(test)]
 mod tests {
+
+    // rivet: verifies REQ-VERIFY-001
+    #[test]
+    fn installed_elsewhere_names_the_first_layer_recorded_for_another_platform() {
+        let layer = |name: &str, platform: Option<&str>| ComposedLayer {
+            store: crate::store::Store::at("unused"),
+            entry: crate::store::InstalledLayer {
+                digest: format!("sha256:{name}"),
+                layer: name.parse().unwrap(),
+                channel: "qualified".into(),
+                root: std::path::PathBuf::from("unused"),
+                platform: platform.map(str::to_string),
+            },
+            realm: "acme".into(),
+        };
+        let here = "aarch64-apple-darwin";
+        let clean = [layer("2026.07.0", None), layer("2026.08.0", Some(here))];
+        assert!(installed_elsewhere(&clean, here).is_none());
+        let mixed = [
+            layer("2026.07.0", Some(here)),
+            layer("2026.08.0", Some("x86_64-unknown-linux-gnu")),
+        ];
+        let (l, p) = installed_elsewhere(&mixed, here).expect("the include is foreign");
+        assert_eq!(l.entry.layer.to_string(), "2026.08.0");
+        assert_eq!(p, "x86_64-unknown-linux-gnu");
+    }
     use super::*;
 
     /// A manifest with the given tools and includes.
@@ -989,6 +1015,27 @@ pub struct ComposedLayer {
     pub store: crate::store::Store,
     pub entry: crate::store::InstalledLayer,
     pub realm: String,
+}
+
+/// The first layer of a walked composition that was installed for another
+/// platform than `host`, with the platform its record names.
+///
+/// For callers that RUN the composition's tools. `walk_installed` verifies
+/// each layer for its own record, which is right for verification and wrong
+/// as a licence to execute: a rewritten record makes a layer verify against
+/// another platform's signed builds (review of varve#419). A layer with no
+/// record is taken as this host's, as every layer was before records.
+pub fn installed_elsewhere<'a>(
+    layers: &'a [ComposedLayer],
+    host: &str,
+) -> Option<(&'a ComposedLayer, &'a str)> {
+    layers.iter().find_map(|l| {
+        l.entry
+            .platform
+            .as_deref()
+            .filter(|p| *p != host)
+            .map(|p| (l, p))
+    })
 }
 
 /// One payload of a composition, re-checked against its signed digest.

@@ -279,14 +279,17 @@ fn orient(layer: Option<&str>) -> anyhow::Result<context::Context> {
     // Harvesting RUNS the host's binaries, so the layer must have been
     // verified for the host. One installed for another platform (varve#189)
     // was verified for that platform's payloads, not for the ones run here.
+    // Every layer of the composition, not only the pinned one: its tools are
+    // run too, and each layer was verified for its own record (review of
+    // varve#419).
     let host = varve_core::host_platform();
-    if let Some(plat) = entry.platform.as_deref()
-        && plat != host
-    {
+    // The walk starts with the pinned layer itself.
+    debug_assert_eq!(layers.first().map(|l| &l.entry.digest), Some(&entry.digest));
+    if let Some((l, plat)) = varve_core::compose::installed_elsewhere(&layers, &host) {
         anyhow::bail!(
             "layer {} was installed for {plat}, not this machine ({host}); `varve-serve \
              context` runs this machine's tools, so it orients only a layer installed for {host}",
-            entry.layer
+            l.entry.layer
         );
     }
     let pinned = layers::pinned(&layers, &overrides, &host)?;
