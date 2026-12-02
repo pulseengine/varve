@@ -5,7 +5,8 @@ Re-checks the pinned layer offline — or every installed layer with `--all`.
 ## What it checks
 
 - The retained DSSE envelope verifies against the pinned trust root, and the signed payload is byte-identical to the stored `layer.json`.
-- Every manifest entry **for this platform** is present and hashes to its signed digest.
+- Every manifest entry **for the platform the layer was installed for** is present and hashes to its signed digest. That is the platform `varve install` recorded, `--platform` included; a layer installed before v0.40.0 has no record and is checked for this host (varve#189, #418).
+- Every other payload file on disk at a path the manifest names is one of the layer's signed builds for that path. The install record is unsigned local state: it chooses which entries are expected, and never excuses bytes that are present (#419).
 - Each composed layer, recursively, against its own realm's root.
 - The pin does not resolve **below its line's high-water mark** — the anti-rollback verdict `install` applies, now applied here too (varve#76), so the CI gate and the install agree.
 - **Every export the pin declares**, without being told to (REQ-EXPORTDECL-001). See below.
@@ -16,7 +17,7 @@ It also RECORDS, and does not fail on, whether the session allowed ambient tools
 
 ## What it does not check
 
-- **Other platforms.** Entries annotated for another target triple are skipped silently and there is no `--platform` override on `verify`. A three-entry layer with one Linux entry reports `2 tool(s) match` and exits 0 on macOS. `verify` says nothing about the third.
+- **Other platforms' absence.** Entries for a platform the layer was not installed for need not be present, and there is no `--platform` option on `verify`. A three-entry layer installed on macOS with one Linux entry reports `2 tool(s) match` and exits 0. A layer installed with `--platform` for another machine verifies here, but `varve run`, the shims and `varve-serve context` refuse to dispatch from it (#419).
 - **Files the manifest does not name.** A binary planted in an installed layer's `bin/` passes verify untouched — and is dispatched. See `varve docs threat-model`.
 - **Yank, support window, `issued-at`.** A yanked layer verifies clean; `varve status` is where withdrawal lives. `issued-at` is never evaluated at all.
 

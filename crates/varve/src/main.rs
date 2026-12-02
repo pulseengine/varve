@@ -129,10 +129,10 @@ enum Cmd {
     },
     /// Re-check the pinned layer offline.
     ///
-    /// Checks the retained signature, the signed digest of every entry FOR THIS
-    /// PLATFORM, each composed layer, the line's anti-rollback mark, and PATH
-    /// shadowing. Entries for other platforms and files the manifest does not name
-    /// are NOT checked — see `varve docs verify`.
+    /// Checks the retained signature, the signed digest of every entry for the
+    /// platform the layer was installed for, every other payload file on disk,
+    /// each composed layer, the line's anti-rollback mark, and PATH shadowing.
+    /// Files the manifest does not name are NOT checked — see `varve docs verify`.
     Verify {
         /// Verify every installed layer instead of only the pinned one.
         #[arg(long)]
