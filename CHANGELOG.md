@@ -65,6 +65,9 @@ fixes merged since v0.48.0. It adds no requirement and moves none.
   with an AVX-512 CPU, and varve builds on stable. The ignore expires on
   2027-02-22, or sooner when a pgp release moves to curve25519-dalek 5.1
   (#416).
+- pin-project-lite moves from 0.2.17 to 0.2.19. Its maintainer yanked
+  0.2.14 to 0.2.18 after 0.2.19 fixed macro parsing that could bypass its
+  drop-guarantee checks, and the yank turned `cargo deny` red on main (#424).
 - Scheduled mutation shards get 150 minutes instead of 90 (#408).
 - The coverage artifact rehearsal waits until its upload is listed and
   downloads with a token (#410). This narrowed a race that turned main red
