@@ -1,5 +1,125 @@
 # Changelog
 
+## v0.48.1 — 2026-12-02
+
+*`varve verify` no longer reports a `--platform` install as tampered, and the
+install record can no longer narrow what it checks. The producer scan reports
+a prerelease-only upstream instead of failing, and `varve --help` is grouped
+by task.*
+
+A patch release, cut on the maintainer's decision of 2026-12-01. It ships
+fixes merged since v0.48.0. It adds no requirement and moves none.
+
+### Upgrading: behaviour that changes
+
+- **`varve run` and shims refuse a layer installed for another platform.**
+  A store filled with `varve install --platform <other>` can still be verified
+  and exported, but nothing from it is dispatched on this machine.
+  Before, a Linux toolchain installed on a Mac was started and failed in
+  the OS loader, or ran under emulation (#419).
+- **`varve --help` is grouped by task** (Layers, Inspect, Run, Export,
+  Producer, Admin, Help) and wraps to the terminal, capped at 100 columns.
+  `-h` is compact and `--help` adds examples. Each command's summary is one
+  phrase of at most 60 characters. Requirement ids no longer appear in
+  command or option help (#414, #417). A script that parsed the old flat
+  subcommand list must read the new layout.
+- **`varve-producer scan --json` gains `prerelease_only`** on each moved
+  payload (#417).
+
+### Fixed
+
+- **`varve verify` after `varve install --platform <other>`** reported
+  "its bytes were altered" about untouched bytes (#418, a regression of #189).
+  v0.40.0 recorded the platform an install was made for, but only one export
+  path and varve-serve read it. `verify`, `verify --all`, override layers,
+  composed layers and the composition walk still used the host. All 11 call
+  sites now use the recorded platform (#419).
+- **The install record could narrow what `verify` checks.** The record is
+  unsigned local state, and filtering by it alone could skip a host-only
+  tool. Someone able to rewrite the record could then alter that tool, and
+  `verify` passed. `verify` now hashes every payload file on disk whose path
+  no checked entry claims. It refuses bytes that are none of the layer's
+  signed builds for that path (#419, found by an automated security review
+  of the fix's first commit).
+- **A layer recorded for another platform no longer dispatches.** `run` and
+  shims refuse a tool from a pinned or composed layer that was installed for
+  another platform. Without this, a rewritten record let another platform's
+  signed build pass verify and run on this host. `varve-serve context`,
+  which runs the composition's tools, likewise refuses when any of its
+  layers is recorded for another platform, not only the pinned one (#419).
+- **`export-*` and varve-serve check each composed layer for its own
+  record.** After a host install followed by `install --platform`, the root
+  and an include already in the store are recorded for different platforms,
+  and export-bazel reported the include's untouched bytes as altered (#419).
+- **`varve-producer scan` on an upstream with only prereleases** failed the
+  whole scan: GitHub's "latest release" skips prereleases and answered
+  "release not found". The scan now reports such a payload with its newest
+  prerelease, `prerelease_only: true`. It is never auto-bumped and is routed
+  to a person (#417). The wasm-layers scan had failed on every run from
+  2026-11-29.
+
+### CI, supply chain and hygiene
+
+- RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend, reached through
+  pgp 0.21.1) is ignored in `deny.toml`. That backend builds only on nightly
+  with an AVX-512 CPU, and varve builds on stable. The ignore expires on
+  2027-02-22, or sooner when a pgp release moves to curve25519-dalek 5.1
+  (#416).
+- Scheduled mutation shards get 150 minutes instead of 90 (#408).
+- The coverage artifact rehearsal waits until its upload is listed and
+  downloads with a token (#410). This narrowed a race that turned main red
+  but did not close it: the download failed again on #419 with the artifact
+  already listed (#421, open).
+- `varve docs ci` gains "A runner image that already has the tools": put
+  the layer's shims first on `PATH` so a preinstalled binary does not fail
+  `verify` (REQ-SHADOW-001), reported by spar. `varve docs verify` and
+  `verify --help` say what verify checks now that it reads the install
+  record.
+- Two v0.31.0 SBOMs committed by mistake, with absolute local paths, are
+  removed, and generated `*.cdx.json` files are ignored (#415).
+
+### Independent review
+
+#419 had two reviews: an automated security review of its first commit,
+and then an independent fresh-context review of the first two commits. The
+second review was given the diff and a threat model (write access to the
+store, no signing key), not the author's conclusions. It confirmed three
+findings with reproductions:
+- dispatch ignored the install record that verify obeyed;
+- a composed layer was checked for the root's platform, a false tamper
+  report;
+- a stale safety claim in the code.
+
+All three are fixed in #419, and each fix has a test that fails without it.
+The review also confirmed a fourth gap that predates this release: a file
+in a layer's `bin/` that no signed entry names is dispatched and never
+verified. It is filed as #420 and is not fixed here.
+
+### Known limits
+
+* `varve verify` does not see a file added to a layer's `bin/` under a name
+  the signed manifest never declares, and dispatch runs it (#420).
+* A release's `install.sh` installs the newest release, not its own:
+  `releases/download/v0.47.0/install.sh | sh` installs 0.48.1 (reported by
+  spar). Pass `--version` or set `VARVE_VERSION` to pin (#422).
+* The coverage job's artifact rehearsal can still fail on an upload that is
+  already listed (#421). The check is advisory; no test result depends on it.
+
+### Falsification
+
+This release is wrong if any of these is observed in the field:
+
+* `varve verify` (plain, `--all`, or through an override or a composed layer)
+  reports altered bytes on a store installed with `--platform` whose payloads
+  nobody changed;
+* `varve verify` exits 0 on a store where a payload file at a path the layer's
+  signed manifest names holds bytes that are none of the layer's signed
+  builds for that path, whatever the install record says;
+* `varve run` or a shim starts a tool from a layer whose install record
+  names another platform than the machine it runs on;
+* `varve-producer scan` fails, or marks a payload `auto_bumpable`, because
+  its upstream has published only prereleases.
+
 ## v0.48.0 — 2026-11-25
 
 *A store can seed another store with no network, a project can pin one tool

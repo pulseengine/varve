@@ -151,6 +151,23 @@ Four commands, four different questions:
 - **`status`** — has the realm since said something about this layer?
   `install` and `verify` are offline and cannot know.
 
+### A runner image that already has the tools
+
+`verify` fails when a binary earlier on `PATH` shadows a tool the pinned layer
+carries (REQ-SHADOW-001). It fails even when the job never calls that tool.
+CI runner images often preinstall tools in `/usr/local/bin`, so a job can go
+red over a tool it does not use. Put the layer's shims first, as the error
+message says:
+
+```sh
+varve shim install
+export PATH="${VARVE_ROOT:-$HOME/.varve}/shims:$PATH"   # GitHub Actions: echo it to $GITHUB_PATH
+varve verify --all
+```
+
+Reported by spar: a runner with `/usr/local/bin/warte` failed `verify` for a
+job that only ran kiln and meld.
+
 ### Declared exports need no flag
 
 If your `varve.toml` declares `[[export]]` entries, plain `varve verify`

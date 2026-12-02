@@ -50,6 +50,10 @@ sha256sum -c --ignore-missing SHA256SUMS.txt   # macOS: shasum -a 256 -c …
 sh install.sh
 ```
 
+To pin a version, run `sh install.sh --version v0.48.1` or set
+`VARVE_VERSION`. Without either, the script installs the newest release, even
+a copy downloaded from an older release's page (#422).
+
 <details>
 <summary><b>Convenience path</b> — one line, and weaker</summary>
 
