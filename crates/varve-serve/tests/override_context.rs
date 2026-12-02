@@ -121,3 +121,26 @@ fn context_refuses_an_override_layer_installed_for_another_platform() {
         "{err}"
     );
 }
+
+// `context` RUNS this machine's tools, so a pinned layer recorded for another
+// platform is refused before anything runs: its record is what it was
+// verified against (review of varve#419).
+// rivet: verifies REQ-VERIFY-001
+#[test]
+fn context_refuses_a_pinned_layer_installed_for_another_platform() {
+    let fx = install_layer(vec![script_tool("plain", "1.0.0", "echo plain")]);
+    let root = fx.root.join("core").join(fx.digest.replace(':', "-"));
+    varve_core::store::record_install_platform(&root, "riscv64-unknown-linux-gnu").unwrap();
+    let o = fx.run(BIN, &["context"]);
+    assert!(!o.status.success());
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("was installed for riscv64-unknown-linux-gnu, not this machine"),
+        "{err}"
+    );
+}

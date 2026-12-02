@@ -181,9 +181,7 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
     // Re-verified before anything is read: serving the contents of a layer
     // varve cannot vouch for would look authoritative and be worthless.
     // varve#189: the platform this layer was installed for, not the host.
-    let host = varve_core::host_platform();
-    let plat = entry.platform.as_deref().unwrap_or(&host);
-    varve_core::verify_installed(&store, &entry, &verifier, plat)?;
+    varve_core::verify_installed(&store, &entry, &verifier, &entry.verify_platform())?;
 
     // EVERY layer of the composition, not just the pinned one. Reading only
     // the pinned layer's manifest is why this answered "layer 2026.09.1 carries
@@ -200,7 +198,7 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
         &verifier,
         &own_realm,
         &trusts,
-        &varve_core::host_platform(),
+        &entry.verify_platform(),
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     // REQ-OVERRIDE-001: each override's source layer is verified like the
@@ -210,12 +208,13 @@ fn resolve_layers(layer: Option<&str>) -> anyhow::Result<ResolvedLayers> {
     for o in &resolved.overrides {
         // `resolve` refused an override installed for another platform, so
         // this is the host's, as the orientation's own check requires.
-        varve_core::verify_installed(&store, &o.layer, &verifier, &host).with_context(|| {
-            format!(
-                "override {}: layer {} {} does not verify",
-                o.tool, o.layer.layer, o.layer.digest
-            )
-        })?;
+        varve_core::verify_installed(&store, &o.layer, &verifier, &o.layer.verify_platform())
+            .with_context(|| {
+                format!(
+                    "override {}: layer {} {} does not verify",
+                    o.tool, o.layer.layer, o.layer.digest
+                )
+            })?;
         overrides.push((
             o.tool.clone(),
             varve_core::compose::ComposedLayer {
@@ -280,14 +279,17 @@ fn orient(layer: Option<&str>) -> anyhow::Result<context::Context> {
     // Harvesting RUNS the host's binaries, so the layer must have been
     // verified for the host. One installed for another platform (varve#189)
     // was verified for that platform's payloads, not for the ones run here.
+    // Every layer of the composition, not only the pinned one: its tools are
+    // run too, and each layer was verified for its own record (review of
+    // varve#419).
     let host = varve_core::host_platform();
-    if let Some(plat) = entry.platform.as_deref()
-        && plat != host
-    {
+    // The walk starts with the pinned layer itself.
+    debug_assert_eq!(layers.first().map(|l| &l.entry.digest), Some(&entry.digest));
+    if let Some((l, plat)) = varve_core::compose::installed_elsewhere(&layers, &host) {
         anyhow::bail!(
             "layer {} was installed for {plat}, not this machine ({host}); `varve-serve \
              context` runs this machine's tools, so it orients only a layer installed for {host}",
-            entry.layer
+            l.entry.layer
         );
     }
     let pinned = layers::pinned(&layers, &overrides, &host)?;

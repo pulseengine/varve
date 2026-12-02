@@ -526,6 +526,43 @@ fn dispatchable_names_of(entry: &InstalledLayer, platform: &str) -> Result<Vec<S
 /// only after `install` has fetched the pinned layer's includes and refused if
 /// any is missing. A layer that IS reached but whose manifest cannot be read
 /// is an error, never "carries nothing".
+/// The layer a dispatch of `path` would run from, when it was installed for
+/// another platform than this host: `(layer, recorded platform)`.
+///
+/// The install record is unsigned local state, and `verify` checks a layer
+/// for the platform it names. If dispatch ignored the record, rewriting it
+/// would let another platform's SIGNED build pass verify for a path and then
+/// run on this host (review of varve#419). So dispatch honours it too: a
+/// layer installed for another platform dispatches nothing, which is what
+/// an override's source layer already obeys.
+///
+/// The pinned layer is checked whatever `path` is: its record is the one a
+/// cross install writes. Layers it composes are checked when `path` lies
+/// inside them. A composition that cannot be walked is the caller's
+/// existing failure; resolve already walked it.
+pub fn installed_for_another_platform(
+    pin: &Pin,
+    layer: &InstalledLayer,
+    store: &Store,
+    path: &std::path::Path,
+) -> Option<(InstalledLayer, String)> {
+    let host = crate::platform::host_platform();
+    let foreign = |l: &InstalledLayer| {
+        l.platform
+            .as_deref()
+            .filter(|p| *p != host)
+            .map(|p| (l.clone(), p.to_string()))
+    };
+    if let Some(found) = foreign(layer) {
+        return Some(found);
+    }
+    composition_layers(pin, layer, store)
+        .ok()?
+        .iter()
+        .filter(|l| path.starts_with(&l.root))
+        .find_map(foreign)
+}
+
 fn composition_layers(
     pin: &Pin,
     layer: &InstalledLayer,
@@ -1251,6 +1288,72 @@ mod tests {
         assert!(
             names.contains(&"wasm-tools"),
             "composed tool missing — the composition resolved to nothing: {names:?}"
+        );
+    }
+
+    // Dispatch refuses a layer recorded for another platform: the pinned
+    // layer whatever the path, and a composed layer when the path lies in it.
+    // A record naming this host, and no record at all, dispatch (#419).
+    // rivet: verifies REQ-VERIFY-001
+    #[test]
+    fn dispatch_refuses_a_layer_recorded_for_another_platform() {
+        let (_tmp, store) = store();
+        let host = crate::platform::host_platform();
+        let up = store
+            .lay_down(
+                &fixtures::manifest("2026.08.0", "qualified"),
+                &[("wasm-tools", b"w")],
+            )
+            .unwrap();
+        store
+            .lay_down(
+                &manifest_composing("2026.07.0", &["rivet"], &up),
+                &[("rivet", b"r")],
+            )
+            .unwrap();
+        let pin = qualified_pin("2026.07.0");
+        let resolved = resolve(&pin, &store).unwrap();
+        let path_of = |name: &str| {
+            resolved
+                .tools
+                .iter()
+                .find(|(n, _)| n == name)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let (rivet, wasm_tools) = (path_of("rivet"), path_of("wasm-tools"));
+        let get = |layer: &str| {
+            store
+                .list()
+                .unwrap()
+                .into_iter()
+                .find(|l| l.layer.to_string() == layer)
+                .unwrap()
+        };
+        let check = |path: &std::path::Path| {
+            installed_for_another_platform(&pin, &get("2026.07.0"), &store, path)
+                .map(|(l, p)| (l.layer.to_string(), p))
+        };
+        // No record: this host's, as every layer was before records.
+        assert_eq!(check(&rivet), None);
+        assert_eq!(check(&wasm_tools), None);
+        // The included layer recorded for another platform: only its own
+        // tools are refused.
+        crate::store::record_install_platform(&get("2026.08.0").root, RISCV).unwrap();
+        assert_eq!(
+            check(&wasm_tools),
+            Some(("2026.08.0".to_string(), RISCV.to_string()))
+        );
+        assert_eq!(check(&rivet), None);
+        // Recorded for this host: dispatches.
+        crate::store::record_install_platform(&get("2026.08.0").root, &host).unwrap();
+        assert_eq!(check(&wasm_tools), None);
+        // The pinned layer recorded for another platform refuses every path.
+        crate::store::record_install_platform(&get("2026.07.0").root, RISCV).unwrap();
+        assert_eq!(
+            check(&wasm_tools),
+            Some(("2026.07.0".to_string(), RISCV.to_string()))
         );
     }
 

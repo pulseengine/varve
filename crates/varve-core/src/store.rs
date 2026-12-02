@@ -191,13 +191,29 @@ pub struct InstalledLayer {
     /// `None` for layers installed before this was recorded; callers fall back
     /// to the host, which is what they did for all of them.
     ///
-    /// This file is LOCAL state and is not signed, which is safe in one
-    /// direction only: a tampered value can name a platform whose payloads
-    /// were never laid down (`MissingTool`), or one the layer has no entries
-    /// for (`NothingToVerify`), or one whose digests do not match what is on
-    /// disk (`ToolDigestMismatch`). Every outcome is a refusal. It cannot
-    /// cause a verification to pass that would otherwise fail.
+    /// This file is LOCAL state and is not signed. It may choose which of the
+    /// layer's signed entries are expected; it must never excuse bytes or
+    /// select what runs. Two guards hold that (varve#419): `verify` hashes
+    /// every payload file on disk, refusing bytes that are none of the
+    /// layer's signed builds for their path (`UnsignedBytes`), and dispatch
+    /// refuses a tool from a layer recorded for another platform, so a
+    /// rewritten record cannot get another platform's signed build run here.
     pub platform: Option<String>,
+}
+
+impl InstalledLayer {
+    /// The platform to verify this layer for: the one it was installed for,
+    /// or the host for a layer installed before that was recorded.
+    ///
+    /// One answer for every caller. varve#189 recorded the platform and taught
+    /// one export path to read it, while `verify`, `verify --all` and the
+    /// composition walk kept passing the host, and a `--platform` install was
+    /// reported as tampered again (varve#418).
+    pub fn verify_platform(&self) -> String {
+        self.platform
+            .clone()
+            .unwrap_or_else(crate::platform::host_platform)
+    }
 }
 
 /// The core store rooted at a directory (defaults to `~/.varve` in the CLI;
@@ -943,6 +959,28 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::at(tmp.path().join("varve-root"));
         (tmp, store)
+    }
+
+    // varve#418: the recorded platform wins over the host; without a record
+    // (a layer installed before varve#189) the host is the fallback.
+    // rivet: verifies REQ-VERIFY-001
+    #[test]
+    fn verify_platform_is_the_recorded_one_and_the_host_without_a_record() {
+        let layer = |platform: Option<&str>| InstalledLayer {
+            digest: "sha256:00".into(),
+            layer: "2026.07.0".parse().unwrap(),
+            channel: "qualified".into(),
+            root: PathBuf::from("unused"),
+            platform: platform.map(str::to_string),
+        };
+        assert_eq!(
+            layer(Some("riscv64-unknown-linux-gnu")).verify_platform(),
+            "riscv64-unknown-linux-gnu"
+        );
+        assert_eq!(
+            layer(None).verify_platform(),
+            crate::platform::host_platform()
+        );
     }
 
     // rivet: verifies REQ-COEXIST-001

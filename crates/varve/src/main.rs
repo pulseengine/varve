@@ -129,10 +129,10 @@ enum Cmd {
     },
     /// Re-check the pinned layer offline.
     ///
-    /// Checks the retained signature, the signed digest of every entry FOR THIS
-    /// PLATFORM, each composed layer, the line's anti-rollback mark, and PATH
-    /// shadowing. Entries for other platforms and files the manifest does not name
-    /// are NOT checked — see `varve docs verify`.
+    /// Checks the retained signature, the signed digest of every entry for the
+    /// platform the layer was installed for, every other payload file on disk,
+    /// each composed layer, the line's anti-rollback mark, and PATH shadowing.
+    /// Files the manifest does not name are NOT checked — see `varve docs verify`.
     Verify {
         /// Verify every installed layer instead of only the pinned one.
         #[arg(long)]
@@ -3096,6 +3096,27 @@ fn dispatch(
             pin_file.display(),
         );
     };
+    // A layer installed for another platform dispatches nothing: its record
+    // is what `verify` checked it against, so running it here would run a
+    // binary verify vouched for on another machine (review of varve#419).
+    if ambient.is_none() {
+        let runner = resolved.runners.get(tool).and_then(|c| c.path.as_deref());
+        for p in std::iter::once(path).chain(runner) {
+            if let Some((layer, platform)) =
+                varve_core::installed_for_another_platform(&pin, &resolved.layer, &ctx.store, p)
+            {
+                bail!(
+                    "tool '{tool}' would run from layer {} ({}), which was installed for \
+                     {platform}, not this machine ({}) — its payloads were selected for that \
+                     platform, so nothing was started. `varve install` this project on this \
+                     machine to run it here.",
+                    layer.layer,
+                    layer.digest,
+                    varve_core::host_platform()
+                );
+            }
+        }
+    }
     // Runnered entries (portable wasm) execute through their runner — from
     // the SAME verified layer, never from PATH (REQ-RUNNER-001).
     let mut cmd = if let Some(contract) = resolved.runners.get(tool) {
@@ -3682,9 +3703,7 @@ fn export_target(base: &Store, layer: Option<&str>) -> anyhow::Result<ExportTarg
             // The platform the layer was INSTALLED for, not the host running verify
             // (varve#189). Layers installed before this was recorded have none,
             // and fall back to the host exactly as every layer used to.
-            let host = varve_core::host_platform();
-            let plat = entry.platform.as_deref().unwrap_or(&host);
-            varve_core::verify_installed(&store, &entry, &verifier, plat)?;
+            varve_core::verify_installed(&store, &entry, &verifier, &entry.verify_platform())?;
             Ok(ExportTarget {
                 store,
                 entry,
@@ -3702,7 +3721,7 @@ fn export_target(base: &Store, layer: Option<&str>) -> anyhow::Result<ExportTarg
                 &ctx.store,
                 &resolved.layer,
                 &verifier,
-                &varve_core::host_platform(),
+                &resolved.layer.verify_platform(),
             )?;
             // Every override's source layer is verified too: an export or an
             // attestation that records a MIXED toolchain vouches for all of it.
@@ -3711,7 +3730,7 @@ fn export_target(base: &Store, layer: Option<&str>) -> anyhow::Result<ExportTarg
                     &ctx.store,
                     &o.layer,
                     &verifier,
-                    &varve_core::host_platform(),
+                    &o.layer.verify_platform(),
                 )
                 .with_context(|| {
                     format!(
@@ -3762,7 +3781,7 @@ fn composition_for_export(
         &target.verifier,
         &target.realm,
         &realm_trusts(&cwd)?,
-        &varve_core::host_platform(),
+        &target.entry.verify_platform(),
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
@@ -6808,7 +6827,7 @@ fn verify(
             store,
             &o.layer,
             &verifier,
-            &varve_core::host_platform(),
+            &o.layer.verify_platform(),
         )
         .with_context(|| {
             format!(
@@ -6827,12 +6846,8 @@ fn verify(
     }
     let layers = vec![resolved.layer.clone()];
     for layer in layers {
-        let (checked, spent) = varve_core::verify_installed_timed(
-            store,
-            &layer,
-            &verifier,
-            &varve_core::host_platform(),
-        )?;
+        let (checked, spent) =
+            varve_core::verify_installed_timed(store, &layer, &verifier, &layer.verify_platform())?;
         if timing {
             report_timing(&layer.layer.to_string(), &spent);
         }
@@ -6963,7 +6978,6 @@ fn verify_every_partition(ctx: &ProjectCtx, timing: bool) -> anyhow::Result<()> 
 
     // The pin's own root, for the top-level (non-realm) partition.
     let own = ctx_verifier(ctx)?;
-    let host = varve_core::host_platform();
     let mut failures: Vec<String> = Vec::new();
     let mut checked_layers = 0usize;
     let mut total_layers = 0usize;
@@ -7007,14 +7021,18 @@ fn verify_every_partition(ctx: &ProjectCtx, timing: bool) -> anyhow::Result<()> 
                 ));
                 continue;
             };
-            match varve_core::verify_installed_timed(&part, &layer, *verifier, &host).map(
-                |(checked, spent)| {
-                    if timing {
-                        report_timing(&layer.layer.to_string(), &spent);
-                    }
-                    checked
-                },
-            ) {
+            match varve_core::verify_installed_timed(
+                &part,
+                &layer,
+                *verifier,
+                &layer.verify_platform(),
+            )
+            .map(|(checked, spent)| {
+                if timing {
+                    report_timing(&layer.layer.to_string(), &spent);
+                }
+                checked
+            }) {
                 Ok(n) => {
                     checked_layers += 1;
                     println!(
@@ -7488,7 +7506,7 @@ fn verify_composition_includes(
             None => "this project's own trust root (the include names no realm)".to_string(),
         };
         let checked =
-            varve_core::verify_installed(store, &entry, &verifier, &varve_core::host_platform())
+            varve_core::verify_installed(store, &entry, &verifier, &entry.verify_platform())
                 .with_context(|| {
                     let mut msg = format!(
                         "composed layer {} failed verification against {vouched_by}",

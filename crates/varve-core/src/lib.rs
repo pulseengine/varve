@@ -124,7 +124,8 @@ pub use referrers::{
 pub use registry::{RegistryRef, RegistrySource};
 pub use resolve::{
     PlatformGap, ResolveError, Resolved, ResolvedOverride, RunnerContract, carried_tool_names,
-    overrides_carried_by_pin, overrides_in_pin, platform_gap, resolve,
+    installed_for_another_platform, overrides_carried_by_pin, overrides_in_pin, platform_gap,
+    resolve,
 };
 pub use reverify::{
     ReverifyError, VerifyTiming, verify_installed, verify_installed_timed, verify_retained_envelope,
