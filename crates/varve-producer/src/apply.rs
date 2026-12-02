@@ -354,6 +354,7 @@ mod tests {
             payload_version: None,
             derived_version: Some(derived.to_string()),
             unverified_reason: None,
+            prerelease_only: false,
             remeasured: None,
         }
     }
@@ -465,6 +466,7 @@ version = "v1.4.1"
             payload_version: Some("0.2.1".to_string()),
             derived_version: None,
             unverified_reason: None,
+            prerelease_only: false,
             remeasured: None,
         };
         assert!(!not_bumpable.auto_bumpable());
@@ -495,6 +497,7 @@ version = "v1.4.1"
             payload_version: Some("0.2.1".to_string()),
             derived_version: Some("0.3.0".to_string()),
             unverified_reason: None,
+            prerelease_only: false,
             remeasured: None,
         };
         assert!(moved.auto_bumpable());
@@ -525,6 +528,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.13.0".to_string()),
             unverified_reason: Some("old reason".to_string()),
+            prerelease_only: false,
             remeasured: Some(Remeasured::StillUnproven {
                 measured: "bytecodealliance/wac v0.13.0 publishes no sums and no provenance \
                            (measured 2026-10-10)."
@@ -567,6 +571,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.13.0".to_string()),
             unverified_reason: Some("old reason".to_string()),
+            prerelease_only: false,
             remeasured: Some(Remeasured::ProofNowExists {
                 mechanism: "a cosign-signed SHA256SUMS.txt",
             }),
@@ -597,6 +602,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.13.0".to_string()),
             unverified_reason: Some("bytecodealliance/wac v0.12.0 ...".to_string()),
+            prerelease_only: false,
             remeasured: Some(Remeasured::StillUnproven {
                 measured: "bytecodealliance/wac v0.13.0 publishes no sums and no provenance \
                            (measured 2026-10-10)."
@@ -632,6 +638,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.18.0".to_string()),
             unverified_reason: Some("x".to_string()),
+            prerelease_only: false,
             remeasured: None,
         };
         let first = Moved {
@@ -684,6 +691,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.18.0".to_string()),
             unverified_reason: Some("x".to_string()),
+            prerelease_only: false,
             remeasured: Some(same),
         };
         let first = Moved {
@@ -742,6 +750,7 @@ version = "v1.4.1"
             payload_version: None,
             derived_version: Some("v0.13.0".to_string()),
             unverified_reason: Some("old reason".to_string()),
+            prerelease_only: false,
             remeasured: Some(Remeasured::StillUnproven {
                 // Deliberately does not name v0.13.0 (nor v0.12.0), so the
                 // release-naming rule in `parse_layer_manifest` refuses it.
@@ -765,6 +774,7 @@ version = "v1.4.1"
             payload_version: Some("0.2.1".to_string()),
             derived_version: None,
             unverified_reason: None,
+            prerelease_only: false,
             remeasured: None,
         };
         let (new_text, changes) = apply(BASIC, &[not_bumpable]).expect("nothing to apply");

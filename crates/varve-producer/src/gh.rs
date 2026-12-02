@@ -123,6 +123,46 @@ pub fn latest_release_argv(repo: &str) -> Vec<String> {
     ]
 }
 
+/// `gh release list --repo <repo> --json tagName,isPrerelease,isDraft` —
+/// asked only when `latest_release_argv` said "release not found", to tell a
+/// repository that has published only prereleases from one with no release.
+pub fn release_list_argv(repo: &str) -> Vec<String> {
+    vec![
+        "release".into(),
+        "list".into(),
+        "--repo".into(),
+        repo.into(),
+        "--limit".into(),
+        "30".into(),
+        "--json".into(),
+        "tagName,isPrerelease,isDraft".into(),
+    ]
+}
+
+/// The newest tag when every published (non-draft) release in a
+/// `gh release list` answer is a prerelease; `None` otherwise.
+///
+/// A stable release beside a "release not found", no release at all, or an
+/// answer that does not parse all stay `None`, so the caller keeps its error.
+/// `gh release list` returns the newest first.
+pub fn newest_if_prerelease_only(stdout: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(stdout).ok()?;
+    let published: Vec<&serde_json::Value> = v
+        .as_array()?
+        .iter()
+        .filter(|r| r.get("isDraft").and_then(|d| d.as_bool()) != Some(true))
+        .collect();
+    let all_pre = !published.is_empty()
+        && published
+            .iter()
+            .all(|r| r.get("isPrerelease").and_then(|p| p.as_bool()) == Some(true));
+    if !all_pre {
+        return None;
+    }
+    let tag = published[0].get("tagName")?.as_str()?.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
 /// The tag out of `gh release view --json tagName`.
 ///
 /// An empty or absent tag is an ERROR rather than an empty string. A scanner
@@ -526,6 +566,38 @@ mod tests {
         "signature":{"certificate":{"buildSignerURI":"https://github.com/o/r/.github/workflows/release.yml","sourceRepositoryDigest":"abc"}}}}]"#;
 
     // rivet: verifies REQ-PRODUCER-002
+    #[test]
+    fn newest_if_prerelease_only_reads_the_list_gh_returns() {
+        let pre = |tag: &str, pre: bool, draft: bool| {
+            format!(r#"{{"tagName":"{tag}","isPrerelease":{pre},"isDraft":{draft}}}"#)
+        };
+        let list = |items: &[String]| format!("[{}]", items.join(","));
+        // Newest first, as gh returns it; a draft is not published.
+        assert_eq!(
+            newest_if_prerelease_only(&list(&[
+                pre("v3-draft", false, true),
+                pre("v2", true, false),
+                pre("v1", true, false)
+            ])),
+            Some("v2".to_string())
+        );
+        // A stable release anywhere means "not found" was something else.
+        assert_eq!(
+            newest_if_prerelease_only(&list(&[pre("v2", true, false), pre("v1", false, false)])),
+            None
+        );
+        assert_eq!(newest_if_prerelease_only("[]"), None);
+        assert_eq!(
+            newest_if_prerelease_only(&list(&[pre("v1", true, true)])),
+            None
+        );
+        assert_eq!(newest_if_prerelease_only("not json"), None);
+        assert_eq!(
+            newest_if_prerelease_only(&list(&[pre(" ", true, false)])),
+            None
+        );
+    }
+
     #[test]
     fn a_verified_attestation_becomes_the_verified_state() {
         let p = classify_attestation(&out(0, ATT, ""));

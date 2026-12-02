@@ -55,6 +55,16 @@ pub struct Moved {
     /// measurement of the new release (or the opt-in's removal), so nothing is
     /// orphaned.
     pub remeasured: Option<Remeasured>,
+    /// The upstream has published ONLY prereleases, and `latest` is the
+    /// newest of them.
+    ///
+    /// GitHub's "latest release" skips prereleases, so such a repository
+    /// answers "release not found" to the question every other upstream
+    /// answers. That is an upstream that publishes, not one that cannot be
+    /// asked, so the scan reports it instead of failing. It never proposes the
+    /// prerelease itself: whether a realm takes one is a person's call, the
+    /// rule `tools/scan-pins.py` in pulseengine-layers already follows.
+    pub prerelease_only: bool,
 }
 
 impl Moved {
@@ -81,7 +91,8 @@ impl Moved {
         // An opt-in no longer blocks once the new release has been
         // re-measured: the proposal then replaces the expired measurement
         // with a true one, or removes the opt-in, instead of orphaning it.
-        self.derived_version.is_some()
+        !self.prerelease_only
+            && self.derived_version.is_some()
             && (self.unverified_reason.is_none() || self.remeasured.is_some())
     }
 
@@ -92,6 +103,14 @@ impl Moved {
     /// new release's proof RE-MEASURED. A report that says only "not
     /// automatic" leaves the reader to guess which.
     pub fn why_a_person(&self) -> Option<String> {
+        if self.prerelease_only {
+            return Some(format!(
+                "{} has published only prereleases, newest {} (pinned {}). The \
+                 scanner never proposes a prerelease on its own; a person decides \
+                 whether this realm takes it",
+                self.repo, self.latest, self.pinned
+            ));
+        }
         if self.derived_version.is_none() {
             return Some(format!(
                 "no derivation yields {}'s version at {}: the tag does not imply \
@@ -244,6 +263,21 @@ pub fn repo_of(name: &str, repo: Option<&str>) -> String {
     }
 }
 
+/// What an upstream answered when asked what it has published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Published {
+    /// Its latest release, as GitHub reports it.
+    Release(String),
+    /// It has published only prereleases; this is the newest.
+    PrereleaseOnly(String),
+}
+
+impl From<&str> for Published {
+    fn from(tag: &str) -> Self {
+        Published::Release(tag.to_string())
+    }
+}
+
 /// One payload's pin, whichever section of the manifest it came from.
 ///
 /// `tools` and `vsix` are different tables carrying the same three facts, and
@@ -263,7 +297,7 @@ struct ToolRef<'a> {
 /// time across successive scans.
 pub fn compare(
     manifest: &LayerManifest,
-    latest: &BTreeMap<String, Result<String, String>>,
+    latest: &BTreeMap<String, Result<Published, String>>,
     // What the NEW release of each repository publishes, keyed by repo. Used
     // only where the tag does not imply the payload's version — a hub's number
     // is in its own asset names, and the manifest already declares the
@@ -325,7 +359,24 @@ pub fn compare(
         };
         let repo = repo_of(t.name, t.repo);
         match latest.get(&repo) {
-            Some(Ok(newest)) => {
+            Some(Ok(Published::PrereleaseOnly(newest))) => {
+                // Reported for a person, never derived: see `prerelease_only`.
+                let pinned = t.release.unwrap_or(t.version).to_string();
+                if newest != &pinned {
+                    moved.push(Moved {
+                        name: t.name.to_string(),
+                        repo,
+                        pinned,
+                        latest: newest.clone(),
+                        payload_version: t.release.map(|_| t.version.to_string()),
+                        derived_version: None,
+                        unverified_reason: reasons.get(t.name).cloned().flatten(),
+                        remeasured: None,
+                        prerelease_only: true,
+                    });
+                }
+            }
+            Some(Ok(Published::Release(newest))) => {
                 // Compare against the RELEASE TAG, which is what upstream
                 // publishes and what `latest` holds. For almost every payload
                 // that is also its version; for a hub payload it is not, and
@@ -357,6 +408,7 @@ pub fn compare(
                         unverified_reason: reasons.get(t.name).cloned().flatten(),
                         // Pure: `compare` never probes. See `remeasured`.
                         remeasured: None,
+                        prerelease_only: false,
                     });
                 }
             }
@@ -388,9 +440,9 @@ pub fn latest_releases<R: crate::gh::CommandRunner>(
     runner: &R,
     forge: &crate::forge::Forge,
     manifest: &LayerManifest,
-) -> BTreeMap<String, Result<String, String>> {
+) -> BTreeMap<String, Result<Published, String>> {
     let env = crate::gh::forge_env(forge);
-    let mut out: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+    let mut out: BTreeMap<String, Result<Published, String>> = BTreeMap::new();
     for t in &manifest.tools {
         let repo = repo_of(&t.name, t.repo.as_deref());
         if out.contains_key(&repo) {
@@ -402,9 +454,27 @@ pub fn latest_releases<R: crate::gh::CommandRunner>(
             // operator to completely different places.
             Err("gh is not on PATH".to_string())
         } else if !d.ok() {
-            Err(d.stderr.trim().chars().take(160).collect())
+            let said: String = d.stderr.trim().chars().take(160).collect();
+            // "release not found" also means "only prereleases": GitHub's
+            // latest skips them. Ask for the list before calling the
+            // upstream unreachable; anything else it said stays an error.
+            if said.contains("release not found") {
+                let l = runner.run("gh", &crate::gh::release_list_argv(&repo), &env);
+                match l
+                    .ok()
+                    .then(|| crate::gh::newest_if_prerelease_only(&l.stdout))
+                    .flatten()
+                {
+                    Some(newest) => Ok(Published::PrereleaseOnly(newest)),
+                    None => Err(said),
+                }
+            } else {
+                Err(said)
+            }
         } else {
-            crate::gh::parse_latest_release(&d.stdout).map_err(|e| e.to_string())
+            crate::gh::parse_latest_release(&d.stdout)
+                .map(Published::Release)
+                .map_err(|e| e.to_string())
         };
         out.insert(repo, answer);
     }
@@ -464,14 +534,14 @@ mod tests {
         m
     }
 
-    fn seen(pairs: &[(&str, Result<&str, &str>)]) -> BTreeMap<String, Result<String, String>> {
+    fn seen(pairs: &[(&str, Result<&str, &str>)]) -> BTreeMap<String, Result<Published, String>> {
         pairs
             .iter()
             .map(|(r, v)| {
                 (
                     r.to_string(),
                     match v {
-                        Ok(t) => Ok(t.to_string()),
+                        Ok(t) => Ok(Published::Release(t.to_string())),
                         Err(e) => Err(e.to_string()),
                     },
                 )
@@ -1019,6 +1089,121 @@ mod tests {
         }
     }
 
+    /// Answers `gh release view` and `gh release list` differently, as GitHub
+    /// does for a repository whose only releases are prereleases.
+    struct Routed {
+        calls: std::cell::RefCell<Vec<Vec<String>>>,
+        view: crate::gh::RunOutput,
+        list: crate::gh::RunOutput,
+    }
+
+    impl crate::gh::CommandRunner for Routed {
+        fn run(&self, _: &str, args: &[String], _: &[(String, String)]) -> crate::gh::RunOutput {
+            self.calls.borrow_mut().push(args.to_vec());
+            if args.get(1).map(String::as_str) == Some("list") {
+                self.list.clone()
+            } else {
+                self.view.clone()
+            }
+        }
+    }
+
+    fn routed(view_stderr: &str, list_stdout: &str) -> Routed {
+        let out = |code, stdout: &str, stderr: &str| crate::gh::RunOutput {
+            code,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        };
+        Routed {
+            calls: std::cell::RefCell::new(Vec::new()),
+            view: out(1, "", view_stderr),
+            list: out(0, list_stdout, ""),
+        }
+    }
+
+    const ONLY_PRE: &str = r#"[{"tagName":"v0.1.9","isPrerelease":true,"isDraft":false},
+                               {"tagName":"v0.1.8","isPrerelease":true,"isDraft":false}]"#;
+    const JIG: &str = "[[tool]]\nname = \"jig\"\nversion = \"v0.1.8\"\n";
+
+    /// GitHub's "latest release" skips prereleases, so a repository that has
+    /// published only prereleases answers "release not found". That is an
+    /// upstream that publishes, and the scan must not fail on it: the
+    /// wasm-layers scan failed on every run for three days because w2c2's one
+    /// release was a prerelease.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn a_prerelease_only_upstream_is_answered_with_its_newest_prerelease() {
+        let r = routed("release not found", ONLY_PRE);
+        let seen = latest_releases(
+            &r,
+            &crate::forge::Forge::github_com(),
+            &manifest(JIG, "rolling"),
+        );
+        assert_eq!(
+            seen["pulseengine/jig"],
+            Ok(Published::PrereleaseOnly("v0.1.9".to_string()))
+        );
+        assert_eq!(r.calls.borrow().len(), 2, "view, then list");
+    }
+
+    /// The list is a fallback for one answer only. A repository with a stable
+    /// release beside a "release not found", or a different failure, stays
+    /// unreachable: the scan must not turn an error into an answer.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn only_a_prerelease_only_answer_rescues_release_not_found() {
+        let mixed = r#"[{"tagName":"v2.0.0-rc1","isPrerelease":true,"isDraft":false},
+                        {"tagName":"v1.0.0","isPrerelease":false,"isDraft":false}]"#;
+        let forge = crate::forge::Forge::github_com();
+        for (stderr, list) in [
+            ("release not found", mixed),
+            ("release not found", "[]"),
+            ("HTTP 403: rate limit", ONLY_PRE),
+        ] {
+            let r = routed(stderr, list);
+            let seen = latest_releases(&r, &forge, &manifest(JIG, "rolling"));
+            assert!(
+                seen["pulseengine/jig"].is_err(),
+                "{stderr} / {list}: {:?}",
+                seen["pulseengine/jig"]
+            );
+        }
+        let r = routed("HTTP 403: rate limit", ONLY_PRE);
+        latest_releases(&r, &forge, &manifest(JIG, "rolling"));
+        assert_eq!(r.calls.borrow().len(), 1, "no list for any other failure");
+    }
+
+    /// Reported for a person, never proposed: whether a realm takes a
+    /// prerelease is a decision, the rule pulseengine-layers' scan-pins.py
+    /// already follows. And a pin already AT the newest prerelease is calm.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn a_prerelease_only_upstream_is_reported_and_never_auto_bumped() {
+        let mut latest = BTreeMap::new();
+        latest.insert(
+            "pulseengine/jig".to_string(),
+            Ok(Published::PrereleaseOnly("v0.1.9".to_string())),
+        );
+        let got = compare(&manifest(JIG, "rolling"), &latest, &BTreeMap::new())
+            .expect("a prerelease-only upstream does not make the scan incomplete");
+        assert_eq!(got.len(), 1);
+        let m = &got[0];
+        assert!(m.prerelease_only && !m.auto_bumpable(), "{m:?}");
+        assert_eq!((m.pinned.as_str(), m.latest.as_str()), ("v0.1.8", "v0.1.9"));
+        let why = m.why_a_person().expect("a person decides");
+        assert!(
+            why.contains("only prereleases") && why.contains("v0.1.9"),
+            "{why}"
+        );
+
+        latest.insert(
+            "pulseengine/jig".to_string(),
+            Ok(Published::PrereleaseOnly("v0.1.8".to_string())),
+        );
+        let calm = compare(&manifest(JIG, "rolling"), &latest, &BTreeMap::new()).unwrap();
+        assert!(calm.is_empty(), "{calm:?}");
+    }
+
     fn recorder(stdout: &str, code: i32) -> Recorder {
         Recorder {
             calls: std::cell::RefCell::new(Vec::new()),
@@ -1091,7 +1276,7 @@ mod tests {
         );
         assert_eq!(r.calls.borrow().len(), 1, "asked more than once");
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen["pulseengine/varve"], Ok("v0.33.0".to_string()));
+        assert_eq!(seen["pulseengine/varve"], Ok(Published::from("v0.33.0")));
     }
 
     /// A missing `gh` is its own answer, not a registry problem.

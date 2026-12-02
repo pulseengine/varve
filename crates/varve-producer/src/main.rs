@@ -298,7 +298,12 @@ fn main() -> anyhow::Result<()> {
             let mut published: std::collections::BTreeMap<String, Vec<String>> =
                 std::collections::BTreeMap::new();
             if let Ok(first) = scan::compare(&m, &answers, &none_published) {
-                for x in first.iter().filter(|x| x.derived_version.is_none()) {
+                // A prerelease-only upstream is never derived, so its assets
+                // are not worth a request.
+                for x in first
+                    .iter()
+                    .filter(|x| x.derived_version.is_none() && !x.prerelease_only)
+                {
                     let argv = gh::release_assets_argv(&x.repo, &x.latest);
                     let out = source::Spawn.run("gh", &argv, &gh::forge_env(&forge));
                     if !out.ok() {
@@ -343,7 +348,12 @@ fn main() -> anyhow::Result<()> {
                         (String, String),
                         Option<scan::Remeasured>,
                     > = std::collections::BTreeMap::new();
-                    for x in moved.iter_mut().filter(|x| x.unverified_reason.is_some()) {
+                    // Not a prerelease-only upstream: it is never bumped here,
+                    // so re-measuring its newest prerelease would be wasted.
+                    for x in moved
+                        .iter_mut()
+                        .filter(|x| x.unverified_reason.is_some() && !x.prerelease_only)
+                    {
                         let key = (x.repo.clone(), x.latest.clone());
                         if let Some(done) = by_release.get(&key) {
                             x.remeasured = done.clone();
@@ -444,6 +454,7 @@ fn main() -> anyhow::Result<()> {
                                     // then says so.
                                     "derived_version": x.derived_version,
                                     "auto_bumpable": x.auto_bumpable(),
+                                    "prerelease_only": x.prerelease_only,
                                     // WHY not, when it is not. A consumer that
                                     // proposes a bump needs to know which work
                                     // a person must do: read release notes, or
