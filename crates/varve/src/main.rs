@@ -3096,6 +3096,27 @@ fn dispatch(
             pin_file.display(),
         );
     };
+    // A layer installed for another platform dispatches nothing: its record
+    // is what `verify` checked it against, so running it here would run a
+    // binary verify vouched for on another machine (review of varve#419).
+    if ambient.is_none() {
+        let runner = resolved.runners.get(tool).and_then(|c| c.path.as_deref());
+        for p in std::iter::once(path).chain(runner) {
+            if let Some((layer, platform)) =
+                varve_core::installed_for_another_platform(&pin, &resolved.layer, &ctx.store, p)
+            {
+                bail!(
+                    "tool '{tool}' would run from layer {} ({}), which was installed for \
+                     {platform}, not this machine ({}) — its payloads were selected for that \
+                     platform, so nothing was started. `varve install` this project on this \
+                     machine to run it here.",
+                    layer.layer,
+                    layer.digest,
+                    varve_core::host_platform()
+                );
+            }
+        }
+    }
     // Runnered entries (portable wasm) execute through their runner — from
     // the SAME verified layer, never from PATH (REQ-RUNNER-001).
     let mut cmd = if let Some(contract) = resolved.runners.get(tool) {

@@ -1138,7 +1138,14 @@ fn walk_one(
             Some((v, name)) => (v, name.as_str()),
             None => (own_verifier, own_realm),
         };
-        crate::reverify::verify_installed(&owner, &entry, verifier, platform).map_err(|e| {
+        // Each included layer is checked for the platform IT was installed for:
+        // an include already in the store is not laid down again, so a later
+        // `install --platform` leaves the root and its includes recorded for
+        // different platforms. Checking an include for the root's platform
+        // reported its untouched bytes as altered (review of varve#419). The
+        // caller's platform is the fallback for a layer with no record.
+        let own = entry.platform.as_deref().unwrap_or(platform);
+        crate::reverify::verify_installed(&owner, &entry, verifier, own).map_err(|e| {
             ComposeError::IncludeUnverified {
                 layer: entry.layer.to_string(),
                 realm: realm.to_string(),

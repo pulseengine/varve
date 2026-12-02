@@ -191,12 +191,13 @@ pub struct InstalledLayer {
     /// `None` for layers installed before this was recorded; callers fall back
     /// to the host, which is what they did for all of them.
     ///
-    /// This file is LOCAL state and is not signed, which is safe in one
-    /// direction only: a tampered value can name a platform whose payloads
-    /// were never laid down (`MissingTool`), or one the layer has no entries
-    /// for (`NothingToVerify`), or one whose digests do not match what is on
-    /// disk (`ToolDigestMismatch`). Every outcome is a refusal. It cannot
-    /// cause a verification to pass that would otherwise fail.
+    /// This file is LOCAL state and is not signed. It may choose which of the
+    /// layer's signed entries are expected; it must never excuse bytes or
+    /// select what runs. Two guards hold that (varve#419): `verify` hashes
+    /// every payload file on disk, refusing bytes that are none of the
+    /// layer's signed builds for their path (`UnsignedBytes`), and dispatch
+    /// refuses a tool from a layer recorded for another platform, so a
+    /// rewritten record cannot get another platform's signed build run here.
     pub platform: Option<String>,
 }
 

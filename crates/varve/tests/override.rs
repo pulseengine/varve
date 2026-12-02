@@ -1535,17 +1535,11 @@ fn install_for_another_platform_decides_clause_four_without_the_host() {
     assert!(stderr(&a).contains("cannot add one"), "{}", stderr(&a));
 }
 
-// varve#418 (a #189 regression): `varve install --platform <other>` records the
-// platform it laid payloads down for, but `verify` checked the pinned layer and
-// every layer it composes against the HOST, hashed the other platform's bytes
-// against the host entry's digest, and reported "its bytes were altered" about
-// bytes nobody had touched. Every verify path must read the recorded platform.
-// rivet: verifies REQ-VERIFY-001
-#[test]
-fn verify_checks_a_cross_platform_install_for_the_platform_it_was_installed_for() {
+/// Layer 2026.12.0 (synth for this host and for another platform) composing
+/// 2026.07.0 (base, likewise), pinned in the acme realm.
+fn cross_composed() -> World {
     let w = world();
-    let other = other_platform();
-    let on_other = format!(r#","eu.pulseengine.platform":"{other}""#);
+    let on_other = format!(r#","eu.pulseengine.platform":"{}""#, other_platform());
     let (base, _) = put_layer_full(
         &w.registry,
         &w.sk,
@@ -1571,6 +1565,44 @@ fn verify_checks_a_cross_platform_install_for_the_platform_it_was_installed_for(
         &[(base.as_str(), "2026.07.0", "acme")],
     );
     w.pin_layer("2026.12.0", "");
+    w
+}
+
+/// The store directory of the installed layer named `layer`.
+fn installed_root(w: &World, layer: &str) -> PathBuf {
+    fn find(dir: &Path, needle: &str) -> Option<PathBuf> {
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let manifest = p.join("layer.json");
+            if manifest.is_file() && std::fs::read_to_string(&manifest).ok()?.contains(needle) {
+                return Some(p);
+            }
+            if let Some(found) = find(&p, needle) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    find(
+        &w.root,
+        &format!(r#""eu.pulseengine.varve.layer":"{layer}""#),
+    )
+    .unwrap_or_else(|| panic!("layer {layer} is not installed"))
+}
+
+// varve#418 (a #189 regression): `varve install --platform <other>` records the
+// platform it laid payloads down for, but `verify` checked the pinned layer and
+// every layer it composes against the HOST, hashed the other platform's bytes
+// against the host entry's digest, and reported "its bytes were altered" about
+// bytes nobody had touched. Every verify path must read the recorded platform.
+// rivet: verifies REQ-VERIFY-001
+#[test]
+fn verify_checks_a_cross_platform_install_for_the_platform_it_was_installed_for() {
+    let w = cross_composed();
+    let other = other_platform();
     varve(&w)
         .args(["install", "--platform", other])
         .assert()
@@ -1588,6 +1620,61 @@ fn verify_checks_a_cross_platform_install_for_the_platform_it_was_installed_for(
     );
     let a = varve(&w).args(["verify", "--all"]).assert().success();
     assert!(!stderr(&a).contains("altered"), "{}", stderr(&a));
+}
+
+// A rewritten install record must not get another platform's SIGNED build run
+// on this host. With the record naming the other platform, `verify` checks the
+// other platform's entries, so laying that build down passes verify; dispatch
+// therefore refuses a layer recorded for another platform (review of #419).
+// rivet: verifies REQ-VERIFY-001
+#[test]
+fn a_layer_recorded_for_another_platform_dispatches_nothing() {
+    let w = cross_composed();
+    varve(&w).arg("install").assert().success();
+    let root = installed_root(&w, "2026.12.0");
+    std::fs::write(
+        root.join(varve_core::store::INSTALL_FILE),
+        format!(r#"{{"platform":"{}"}}"#, other_platform()),
+    )
+    .unwrap();
+    std::fs::write(root.join("bin/synth"), script("synth-other")).unwrap();
+    w.clear_marks();
+    let a = varve(&w).args(["run", "synth"]).assert().code(1);
+    let err = stderr(&a);
+    assert!(
+        err.contains(&format!(
+            "which was installed for {}, not this machine",
+            other_platform()
+        )),
+        "{err}"
+    );
+    assert!(!w.ran("synth-other"), "another platform's build ran");
+    // Restored to the host's record and build, it runs again.
+    std::fs::remove_file(root.join(varve_core::store::INSTALL_FILE)).unwrap();
+    std::fs::write(root.join("bin/synth"), script("synth-host")).unwrap();
+    varve(&w).args(["run", "synth"]).assert().success();
+    assert!(w.ran("synth-host"));
+}
+
+// An include already in the store is not laid down again, so installing for
+// the host and then with `--platform` leaves the root and its include recorded
+// for different platforms. Every verifier must check each layer for its own
+// record; the composition walk used the root's and reported the include's
+// untouched bytes as altered in export-bazel (review of #419).
+// rivet: verifies REQ-VERIFY-001
+#[test]
+fn a_composition_whose_layers_were_installed_for_different_platforms_verifies() {
+    let w = cross_composed();
+    varve(&w).arg("install").assert().success();
+    varve(&w)
+        .args(["install", "--platform", other_platform()])
+        .assert()
+        .success();
+    varve(&w).arg("verify").assert().success();
+    varve(&w).args(["verify", "--all"]).assert().success();
+    let a = export_bazel(&w);
+    assert!(!stderr(&a).contains("altered"), "{}", stderr(&a));
+    a.success();
 }
 
 // rivet: verifies REQ-OVERRIDE-001
