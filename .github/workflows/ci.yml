@@ -509,9 +509,17 @@ jobs:
           # Split by size, which is the only proxy available — mutant count and
           # test time are not knowable before the run. Roughly 2.9k vs 3.1k
           # lines, grouped so each shard's name means something.
-          - shard: varve-core (export)
+          # SPLIT after v0.48.1, the export shard's first split. 279 mutants;
+          # it took 60 minutes on #425 and 70 on main's rerun, and was
+          # CANCELLED at 90:00 twice on 2026-12-03 (main's first ci run on
+          # 49b230e7, and #426) with no summary. sdkexport.rs holds 179 of
+          # the 279 (`cargo mutants --list`), so it is a shard by itself, and
+          # the stamp, compose and platform names (100) stay together.
+          - shard: varve-core (export sdk)
             files: >-
               -f crates/varve-core/src/sdkexport.rs
+          - shard: varve-core (export stamp)
+            files: >-
               -f crates/varve-core/src/exportstamp.rs
               -f crates/varve-core/src/compose.rs
               -f crates/varve-core/src/platform.rs
