@@ -162,7 +162,11 @@ jobs:
     # it behind hosted builds. runner_trust_boundary.rs holds this workflow to
     # at least one pool job so a revert to all-hosted cannot pass unnoticed.
     # MEASURED: the `light` class ran the tool's tomllib tests on varve#276.
-    runs-on: [self-hosted, linux, x64, light]
+    # Only schedule and workflow_dispatch run this workflow, so no fork can
+    # reach it today. The guard is ci.yml's, written out anyway: kapsel
+    # v0.3.0's fork-guard rule asks it of every pool job, so that adding a
+    # pull_request trigger later cannot hand the pool to a fork.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
