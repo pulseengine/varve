@@ -318,7 +318,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: coverage-lcov-control-421-does-not-exist
+          name: coverage-lcov-${{ github.run_attempt }}
           path: rehearsal
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
