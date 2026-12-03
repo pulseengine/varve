@@ -303,14 +303,32 @@ jobs:
           done
           echo "::error::artifact $ARTIFACT_ID ($ARTIFACT_NAME) was not listed within 120 s"
           exit 1
-      # Without a token the action finds the artifact through the runner's
-      # internal artifact service, which can lag the REST listing the wait
-      # above polls: on main at 918a3867 the id was listed after 0 s and the
-      # download still said "not found". With `github-token` the action looks
-      # it up through that same REST listing, so the wait covers the lookup.
+      # With `github-token` the action looks the name up through the same
+      # REST call the wait above polls (GET .../runs/{id}/artifacts?name=,
+      # getArtifactPublic in the pinned dist). That does not make the wait
+      # sufficient: on #419 (run 46854727649) the wait saw the id at 0 s and
+      # the action's identical call 0.5 s later returned no artifacts (#421).
+      # Two reads of that listing can disagree, so no wait closes the race.
+      # The fetch is retried instead. The first attempt may fail; the second
+      # may not, and the comparison below checks whichever one landed.
       # Download and unpacking, the part whose shape release.yml relies on,
-      # is the same code either way.
+      # is the same code on either attempt.
       - name: Fetch it back — the action release.yml depends on, exercised here
+        id: fetch-1
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-lcov-control-421-does-not-exist
+          path: rehearsal
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: The first fetch did not find it — wait before the second
+        if: steps.fetch-1.outcome == 'failure'
+        run: |
+          echo "::warning::download-artifact did not find the artifact the listing showed; retrying in 20 s (#421)"
+          sleep 20
+      - name: Fetch it back, second attempt
+        if: steps.fetch-1.outcome == 'failure'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: coverage-lcov-${{ github.run_attempt }}
