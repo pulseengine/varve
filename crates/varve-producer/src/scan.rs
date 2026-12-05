@@ -58,10 +58,9 @@ pub struct Moved {
     /// The upstream has published ONLY prereleases, and `latest` is the
     /// newest of them.
     ///
-    /// GitHub's "latest release" skips prereleases, so such a repository
-    /// answers "release not found" to the question every other upstream
-    /// answers. That is an upstream that publishes, not one that cannot be
-    /// asked, so the scan reports it instead of failing. It never proposes the
+    /// Such a repository has no stable release to compare against. That is
+    /// an upstream that publishes, not one that cannot be asked, so the scan
+    /// reports it instead of failing. It never proposes the
     /// prerelease itself: whether a realm takes one is a person's call, the
     /// rule `tools/scan-pins.py` in pulseengine-layers already follows.
     pub prerelease_only: bool,
@@ -266,7 +265,7 @@ pub fn repo_of(name: &str, repo: Option<&str>) -> String {
 /// What an upstream answered when asked what it has published.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Published {
-    /// Its latest release, as GitHub reports it.
+    /// Its highest stable release (see `gh::newest_release`).
     Release(String),
     /// It has published only prereleases; this is the newest.
     PrereleaseOnly(String),
@@ -384,7 +383,7 @@ pub fn compare(
                 // question — `0.2.1` is never equal to `v0.7.2`, so such a
                 // payload would report as moved on every scan, forever.
                 let pinned = t.release.unwrap_or(t.version).to_string();
-                if newest != &pinned {
+                if newest != &pinned && !not_newer(newest, &pinned) {
                     moved.push(Moved {
                         name: t.name.to_string(),
                         repo,
@@ -424,6 +423,19 @@ pub fn compare(
     Ok(moved)
 }
 
+/// Is `newest` no higher a version than `pinned`? Then it is not a move: a
+/// scan proposes going forward, and `v51.0.0` against `51.0.0` is one version
+/// spelled twice. The list already ranks by version, so a lower answer comes
+/// only from a pin whose line fell out of the listing window, or a pulled
+/// release. Tags that do not parse as versions compare by equality, as before.
+fn not_newer(newest: &str, pinned: &str) -> bool {
+    use crate::advisory::Version;
+    matches!(
+        (Version::parse(newest), Version::parse(pinned)),
+        (Ok(n), Ok(p)) if n <= p
+    )
+}
+
 /// Ask every repository the manifest pins what it has most recently published.
 ///
 /// Lives here rather than in `main` so the ENTERPRISE property is testable: the
@@ -448,33 +460,23 @@ pub fn latest_releases<R: crate::gh::CommandRunner>(
         if out.contains_key(&repo) {
             continue;
         }
-        let d = runner.run("gh", &crate::gh::latest_release_argv(&repo), &env);
+        let d = runner.run("gh", &crate::gh::release_list_argv(&repo), &env);
         let answer = if d.code == 127 {
             // Named separately: "gh is missing" and "gh said no" send an
             // operator to completely different places.
             Err("gh is not on PATH".to_string())
         } else if !d.ok() {
-            let said: String = d.stderr.trim().chars().take(160).collect();
-            // "release not found" also means "only prereleases": GitHub's
-            // latest skips them. Ask for the list before calling the
-            // upstream unreachable; anything else it said stays an error.
-            if said.contains("release not found") {
-                let l = runner.run("gh", &crate::gh::release_list_argv(&repo), &env);
-                match l
-                    .ok()
-                    .then(|| crate::gh::newest_if_prerelease_only(&l.stdout))
-                    .flatten()
-                {
-                    Some(newest) => Ok(Published::PrereleaseOnly(newest)),
-                    None => Err(said),
-                }
-            } else {
-                Err(said)
-            }
+            Err(d.stderr.trim().chars().take(160).collect())
         } else {
-            crate::gh::parse_latest_release(&d.stdout)
-                .map(Published::Release)
-                .map_err(|e| e.to_string())
+            // A prerelease-only upstream is an answer, not a failure: the
+            // wasm-layers scan failed on every run for three days because
+            // w2c2's one release was a prerelease.
+            match crate::gh::newest_release(&d.stdout) {
+                Ok(crate::gh::Newest::Stable(t)) => Ok(Published::Release(t)),
+                Ok(crate::gh::Newest::PrereleaseOnly(t)) => Ok(Published::PrereleaseOnly(t)),
+                Ok(crate::gh::Newest::Nothing) => Err("no published release".to_string()),
+                Err(e) => Err(e.to_string()),
+            }
         };
         out.insert(repo, answer);
     }
@@ -1089,51 +1091,18 @@ mod tests {
         }
     }
 
-    /// Answers `gh release view` and `gh release list` differently, as GitHub
-    /// does for a repository whose only releases are prereleases.
-    struct Routed {
-        calls: std::cell::RefCell<Vec<Vec<String>>>,
-        view: crate::gh::RunOutput,
-        list: crate::gh::RunOutput,
-    }
-
-    impl crate::gh::CommandRunner for Routed {
-        fn run(&self, _: &str, args: &[String], _: &[(String, String)]) -> crate::gh::RunOutput {
-            self.calls.borrow_mut().push(args.to_vec());
-            if args.get(1).map(String::as_str) == Some("list") {
-                self.list.clone()
-            } else {
-                self.view.clone()
-            }
-        }
-    }
-
-    fn routed(view_stderr: &str, list_stdout: &str) -> Routed {
-        let out = |code, stdout: &str, stderr: &str| crate::gh::RunOutput {
-            code,
-            stdout: stdout.to_string(),
-            stderr: stderr.to_string(),
-        };
-        Routed {
-            calls: std::cell::RefCell::new(Vec::new()),
-            view: out(1, "", view_stderr),
-            list: out(0, list_stdout, ""),
-        }
-    }
-
     const ONLY_PRE: &str = r#"[{"tagName":"v0.1.9","isPrerelease":true,"isDraft":false},
                                {"tagName":"v0.1.8","isPrerelease":true,"isDraft":false}]"#;
     const JIG: &str = "[[tool]]\nname = \"jig\"\nversion = \"v0.1.8\"\n";
 
-    /// GitHub's "latest release" skips prereleases, so a repository that has
-    /// published only prereleases answers "release not found". That is an
-    /// upstream that publishes, and the scan must not fail on it: the
-    /// wasm-layers scan failed on every run for three days because w2c2's one
-    /// release was a prerelease.
+    /// A repository that has published only prereleases is an upstream that
+    /// publishes, and the scan must not fail on it: the wasm-layers scan
+    /// failed on every run for three days because w2c2's one release was a
+    /// prerelease.
     // rivet: verifies REQ-SCAN-001
     #[test]
     fn a_prerelease_only_upstream_is_answered_with_its_newest_prerelease() {
-        let r = routed("release not found", ONLY_PRE);
+        let r = recorder(ONLY_PRE, 0);
         let seen = latest_releases(
             &r,
             &crate::forge::Forge::github_com(),
@@ -1143,34 +1112,65 @@ mod tests {
             seen["pulseengine/jig"],
             Ok(Published::PrereleaseOnly("v0.1.9".to_string()))
         );
-        assert_eq!(r.calls.borrow().len(), 2, "view, then list");
+        assert_eq!(r.calls.borrow().len(), 1, "one list per repository");
     }
 
-    /// The list is a fallback for one answer only. A repository with a stable
-    /// release beside a "release not found", or a different failure, stays
-    /// unreachable: the scan must not turn an error into an answer.
+    /// A stable release beside prereleases is the answer; nothing published
+    /// and a failed query both leave the scan incomplete.
     // rivet: verifies REQ-SCAN-001
     #[test]
-    fn only_a_prerelease_only_answer_rescues_release_not_found() {
+    fn only_a_published_release_is_an_answer() {
         let mixed = r#"[{"tagName":"v2.0.0-rc1","isPrerelease":true,"isDraft":false},
                         {"tagName":"v1.0.0","isPrerelease":false,"isDraft":false}]"#;
         let forge = crate::forge::Forge::github_com();
-        for (stderr, list) in [
-            ("release not found", mixed),
-            ("release not found", "[]"),
-            ("HTTP 403: rate limit", ONLY_PRE),
-        ] {
-            let r = routed(stderr, list);
-            let seen = latest_releases(&r, &forge, &manifest(JIG, "rolling"));
+        let seen = latest_releases(&recorder(mixed, 0), &forge, &manifest(JIG, "rolling"));
+        assert_eq!(seen["pulseengine/jig"], Ok(Published::from("v1.0.0")));
+        for (stdout, code) in [("[]", 0), ("not json", 0), (ONLY_PRE, 1)] {
+            let seen = latest_releases(&recorder(stdout, code), &forge, &manifest(JIG, "rolling"));
             assert!(
                 seen["pulseengine/jig"].is_err(),
-                "{stderr} / {list}: {:?}",
+                "{stdout} / {code}: {:?}",
                 seen["pulseengine/jig"]
             );
         }
-        let r = routed("HTTP 403: rate limit", ONLY_PRE);
-        latest_releases(&r, &forge, &manifest(JIG, "rolling"));
-        assert_eq!(r.calls.borrow().len(), 1, "no list for any other failure");
+    }
+
+    /// wasm-layers#73: wasmtime patched four release lines on 2026-12-04 and
+    /// v48.0.11 went out last, so GitHub called it "latest". The scan proposed
+    /// moving a v51.0.0 pin down to it. Asked through the list, the answer is
+    /// v51.0.1; and a lower version is never proposed whatever the answer.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn a_backport_published_last_is_not_a_move_down() {
+        const WASMTIME: &str = "[[tool]]\nname = \"wasmtime\"\nrepo = \"bytecodealliance/wasmtime\"\nversion = \"v51.0.0\"\n";
+        let list = r#"[{"tagName":"v52.0.0-rc.1","isPrerelease":true,"isDraft":false},
+                       {"tagName":"v48.0.11","isPrerelease":false,"isDraft":false},
+                       {"tagName":"v50.0.4","isPrerelease":false,"isDraft":false},
+                       {"tagName":"v51.0.1","isPrerelease":false,"isDraft":false},
+                       {"tagName":"v51.0.0","isPrerelease":false,"isDraft":false}]"#;
+        let m = manifest(WASMTIME, "rolling");
+        let seen = latest_releases(&recorder(list, 0), &crate::forge::Forge::github_com(), &m);
+        let moved = compare(&m, &seen, &no_assets()).unwrap();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(
+            (moved[0].pinned.as_str(), moved[0].latest.as_str()),
+            ("v51.0.0", "v51.0.1")
+        );
+
+        let mut older = BTreeMap::new();
+        older.insert(
+            "bytecodealliance/wasmtime".to_string(),
+            Ok(Published::from("v48.0.11")),
+        );
+        let calm = compare(&m, &older, &no_assets()).unwrap();
+        assert!(calm.is_empty(), "a lower version was proposed: {calm:?}");
+        // The same version spelled without its `v` is not a move either.
+        older.insert(
+            "bytecodealliance/wasmtime".to_string(),
+            Ok(Published::from("51.0.0")),
+        );
+        let same = compare(&m, &older, &no_assets()).unwrap();
+        assert!(same.is_empty(), "one version spelled twice moved: {same:?}");
     }
 
     /// Reported for a person, never proposed: whether a realm takes a
@@ -1220,14 +1220,17 @@ mod tests {
     // rivet: verifies REQ-SCAN-001
     #[test]
     fn every_lookup_carries_the_enterprise_host() {
-        let r = recorder(r#"{"tagName":"v9.9.9"}"#, 0);
+        let r = recorder(
+            r#"[{"tagName":"v9.9.9","isPrerelease":false,"isDraft":false}]"#,
+            0,
+        );
         let forge = crate::forge::Forge::enterprise("github.acme.example");
         latest_releases(&r, &forge, &manifest(TWO, "rolling"));
 
         let calls = r.calls.borrow();
         assert_eq!(calls.len(), 2, "one query per repository");
         for (args, env) in calls.iter() {
-            assert!(args.contains(&"view".to_string()), "{args:?}");
+            assert!(args.contains(&"list".to_string()), "{args:?}");
             assert!(
                 env.iter()
                     .any(|(k, v)| k == "GH_HOST" && v == "github.acme.example"),
@@ -1245,7 +1248,10 @@ mod tests {
     // rivet: verifies REQ-SCAN-001
     #[test]
     fn public_github_is_asked_with_its_host_stated_explicitly() {
-        let r = recorder(r#"{"tagName":"v9.9.9"}"#, 0);
+        let r = recorder(
+            r#"[{"tagName":"v9.9.9","isPrerelease":false,"isDraft":false}]"#,
+            0,
+        );
         latest_releases(
             &r,
             &crate::forge::Forge::github_com(),
@@ -1268,7 +1274,10 @@ mod tests {
     fn two_payloads_from_one_repository_are_asked_about_once() {
         let two_from_one = "[[tool]]\nname = \"varve\"\nrepo = \"pulseengine/varve\"\nversion = \"v0.33.0\"\n\n\
                             [[tool]]\nname = \"varve-producer\"\nrepo = \"pulseengine/varve\"\nversion = \"v0.33.0\"\n";
-        let r = recorder(r#"{"tagName":"v0.33.0"}"#, 0);
+        let r = recorder(
+            r#"[{"tagName":"v0.33.0","isPrerelease":false,"isDraft":false}]"#,
+            0,
+        );
         let seen = latest_releases(
             &r,
             &crate::forge::Forge::github_com(),

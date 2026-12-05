@@ -106,26 +106,18 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
-/// `gh release view <version> --repo <repo> --json assets`
-/// `gh release view --repo <repo> --json tagName` — what has this upstream most
-/// recently published (REQ-SCAN-001)?
+/// `gh release list --repo <repo> --json tagName,isPrerelease,isDraft` — what
+/// has this upstream published (REQ-SCAN-001)?
 ///
-/// The LATEST release, which is what a scanner asks about, as distinct from
-/// `release_assets_argv`, which asks about a named one.
-pub fn latest_release_argv(repo: &str) -> Vec<String> {
-    vec![
-        "release".into(),
-        "view".into(),
-        "--repo".into(),
-        repo.into(),
-        "--json".into(),
-        "tagName".into(),
-    ]
-}
-
-/// `gh release list --repo <repo> --json tagName,isPrerelease,isDraft` —
-/// asked only when `latest_release_argv` said "release not found", to tell a
-/// repository that has published only prereleases from one with no release.
+/// The LIST, not `gh release view`. GitHub's "latest release" is the one
+/// published most recently, and an upstream that patches several release
+/// lines on one day ends with whichever line went out last: on 2026-12-04
+/// wasmtime published v51.0.1, then v48.0.11, and "latest" became v48.0.11.
+/// A scanner reading it proposed moving a v51.0.0 pin DOWN to v48.0.11
+/// (wasm-layers#73). The list lets [`newest_release`] pick by version.
+///
+/// 100 is one API page. gh returns the newest first, so the highest release
+/// line is inside the window unless an upstream published 100 releases since.
 pub fn release_list_argv(repo: &str) -> Vec<String> {
     vec![
         "release".into(),
@@ -133,57 +125,67 @@ pub fn release_list_argv(repo: &str) -> Vec<String> {
         "--repo".into(),
         repo.into(),
         "--limit".into(),
-        "30".into(),
+        "100".into(),
         "--json".into(),
         "tagName,isPrerelease,isDraft".into(),
     ]
 }
 
-/// The newest tag when every published (non-draft) release in a
-/// `gh release list` answer is a prerelease; `None` otherwise.
-///
-/// A stable release beside a "release not found", no release at all, or an
-/// answer that does not parse all stay `None`, so the caller keeps its error.
-/// `gh release list` returns the newest first.
-pub fn newest_if_prerelease_only(stdout: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(stdout).ok()?;
-    let published: Vec<&serde_json::Value> = v
-        .as_array()?
-        .iter()
-        .filter(|r| r.get("isDraft").and_then(|d| d.as_bool()) != Some(true))
-        .collect();
-    let all_pre = !published.is_empty()
-        && published
-            .iter()
-            .all(|r| r.get("isPrerelease").and_then(|p| p.as_bool()) == Some(true));
-    if !all_pre {
-        return None;
-    }
-    let tag = published[0].get("tagName")?.as_str()?.trim();
-    (!tag.is_empty()).then(|| tag.to_string())
+/// What a `gh release list` answer says an upstream has published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Newest {
+    /// The highest stable release.
+    Stable(String),
+    /// Every published release is a prerelease; this is the newest of them.
+    PrereleaseOnly(String),
+    /// Nothing is published (drafts are not published).
+    Nothing,
 }
 
-/// The tag out of `gh release view --json tagName`.
+/// The highest stable release in a `gh release list` answer.
 ///
-/// An empty or absent tag is an ERROR rather than an empty string. A scanner
-/// comparing "" against a pin would report every payload as moved, and an
-/// unattended depositor would act on it.
-pub fn parse_latest_release(stdout: &str) -> Result<String, GhError> {
+/// "Highest" is by version where tags parse as `[v]MAJOR[.MINOR[.PATCH]]`,
+/// so a backport published after a newer line never wins. When no stable tag
+/// parses, gh's own order (newest first) decides. A blank tag is skipped, never
+/// returned: compared against a pin, "" would report every payload as moved.
+pub fn newest_release(stdout: &str) -> Result<Newest, GhError> {
     let v: serde_json::Value = serde_json::from_str(stdout).map_err(|e| GhError::Unparseable {
         program: "gh".into(),
-        detail: format!("release view returned unreadable JSON: {e}"),
+        detail: format!("release list returned unreadable JSON: {e}"),
     })?;
-    match v.get("tagName").and_then(|t| t.as_str()) {
-        Some(t) if !t.trim().is_empty() => Ok(t.trim().to_string()),
-        _ => Err(GhError::Unparseable {
-            program: "gh".into(),
-            detail: "release view returned no tagName — a blank tag compared against \
-                     a pin would report every payload as moved"
-                .into(),
-        }),
-    }
+    let rows = v.as_array().ok_or_else(|| GhError::Unparseable {
+        program: "gh".into(),
+        detail: "release list did not return a list".into(),
+    })?;
+    let flag = |r: &serde_json::Value, k: &str| r.get(k).and_then(|b| b.as_bool()) == Some(true);
+    let published: Vec<(&str, bool)> = rows
+        .iter()
+        .filter(|r| !flag(r, "isDraft"))
+        .filter_map(|r| {
+            let tag = r.get("tagName")?.as_str()?.trim();
+            (!tag.is_empty()).then_some((tag, flag(r, "isPrerelease")))
+        })
+        .collect();
+    let stable: Vec<&str> = published
+        .iter()
+        .filter(|(_, pre)| !pre)
+        .map(|(t, _)| *t)
+        .collect();
+    let by_version = stable
+        .iter()
+        .filter_map(|t| crate::advisory::Version::parse(t).ok().map(|v| (v, *t)))
+        .max_by_key(|(v, _)| *v)
+        .map(|(_, t)| t);
+    Ok(
+        match (by_version.or(stable.first().copied()), published.first()) {
+            (Some(t), _) => Newest::Stable(t.to_string()),
+            (None, Some((t, _))) => Newest::PrereleaseOnly(t.to_string()),
+            (None, None) => Newest::Nothing,
+        },
+    )
 }
 
+/// `gh release view <version> --repo <repo> --json assets`
 pub fn release_assets_argv(repo: &str, version: &str) -> Vec<String> {
     vec![
         "release".into(),
@@ -565,37 +567,88 @@ mod tests {
         "statement":{"subject":[{"name":"a.tar.gz","digest":{"sha256":"1111111111111111111111111111111111111111111111111111111111111111"}}]},
         "signature":{"certificate":{"buildSignerURI":"https://github.com/o/r/.github/workflows/release.yml","sourceRepositoryDigest":"abc"}}}}]"#;
 
-    // rivet: verifies REQ-PRODUCER-002
+    fn row(tag: &str, pre: bool, draft: bool) -> String {
+        format!(r#"{{"tagName":"{tag}","isPrerelease":{pre},"isDraft":{draft}}}"#)
+    }
+    fn rows(items: &[String]) -> String {
+        format!("[{}]", items.join(","))
+    }
+
+    /// wasmtime's list on 2026-12-05, in gh's order. GitHub's "latest" was
+    /// v48.0.11 because it went out last; the highest stable line is v51.
+    // rivet: verifies REQ-SCAN-001
     #[test]
-    fn newest_if_prerelease_only_reads_the_list_gh_returns() {
-        let pre = |tag: &str, pre: bool, draft: bool| {
-            format!(r#"{{"tagName":"{tag}","isPrerelease":{pre},"isDraft":{draft}}}"#)
-        };
-        let list = |items: &[String]| format!("[{}]", items.join(","));
-        // Newest first, as gh returns it; a draft is not published.
+    fn the_highest_stable_release_wins_not_the_last_published() {
+        let wasmtime = rows(&[
+            row("v52.0.0-rc.1", true, false),
+            row("dev", true, false),
+            row("v48.0.11", false, false),
+            row("v50.0.4", false, false),
+            row("v51.0.1", false, false),
+            row("v36.0.24", false, false),
+            row("v51.0.0", false, false),
+        ]);
         assert_eq!(
-            newest_if_prerelease_only(&list(&[
-                pre("v3-draft", false, true),
-                pre("v2", true, false),
-                pre("v1", true, false)
-            ])),
-            Some("v2".to_string())
+            newest_release(&wasmtime).unwrap(),
+            Newest::Stable("v51.0.1".into())
         );
-        // A stable release anywhere means "not found" was something else.
+        // A draft is not published, however high its number.
+        let drafted = rows(&[row("v9.0.0", false, true), row("v1.0.0", false, false)]);
         assert_eq!(
-            newest_if_prerelease_only(&list(&[pre("v2", true, false), pre("v1", false, false)])),
-            None
+            newest_release(&drafted).unwrap(),
+            Newest::Stable("v1.0.0".into())
         );
-        assert_eq!(newest_if_prerelease_only("[]"), None);
+        // A row with no flags at all is stable, as gh omits nothing it knows.
         assert_eq!(
-            newest_if_prerelease_only(&list(&[pre("v1", true, true)])),
-            None
+            newest_release(r#"[{"tagName":"v2.0.0"},{"tagName":"v3.0.0"}]"#).unwrap(),
+            Newest::Stable("v3.0.0".into())
         );
-        assert_eq!(newest_if_prerelease_only("not json"), None);
+    }
+
+    /// Tags that are not versions keep gh's order, newest first; a blank tag
+    /// is never an answer.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn tags_that_are_not_versions_fall_back_to_the_newest() {
+        let named = rows(&[
+            row("nightly-2", false, false),
+            row("nightly-1", false, false),
+        ]);
         assert_eq!(
-            newest_if_prerelease_only(&list(&[pre(" ", true, false)])),
-            None
+            newest_release(&named).unwrap(),
+            Newest::Stable("nightly-2".into())
         );
+        let blank = rows(&[row("  ", false, false), row("v1.0.0", false, false)]);
+        assert_eq!(
+            newest_release(&blank).unwrap(),
+            Newest::Stable("v1.0.0".into())
+        );
+    }
+
+    /// Only prereleases published: the newest, reported as such.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn a_list_of_only_prereleases_names_the_newest_prerelease() {
+        let pre = rows(&[
+            row("v3", false, true),
+            row("v2-rc", true, false),
+            row("v1-rc", true, false),
+        ]);
+        assert_eq!(
+            newest_release(&pre).unwrap(),
+            Newest::PrereleaseOnly("v2-rc".into())
+        );
+        assert_eq!(newest_release("[]").unwrap(), Newest::Nothing);
+        assert_eq!(
+            newest_release(&rows(&[row("v1", false, true)])).unwrap(),
+            Newest::Nothing
+        );
+        assert_eq!(
+            newest_release(&rows(&[row(" ", true, false)])).unwrap(),
+            Newest::Nothing
+        );
+        newest_release("not json").expect_err("unreadable output is not an answer");
+        newest_release(r#"{"tagName":"v1"}"#).expect_err("an object is not a list");
     }
 
     #[test]
@@ -1028,56 +1081,24 @@ mod tests {
 mod latest_release_tests {
     use super::*;
 
+    /// The scanner asks for the LIST: `gh release view` without a tag answers
+    /// GitHub's "latest", which is the last one published, not the highest.
     // rivet: verifies REQ-SCAN-001
     #[test]
-    fn the_latest_release_query_names_the_repository_and_asks_for_the_tag() {
-        let argv = latest_release_argv("pulseengine/meld");
+    fn the_scan_query_lists_releases_with_their_flags() {
+        let argv = release_list_argv("pulseengine/meld");
         assert_eq!(
             argv,
             vec![
                 "release",
-                "view",
+                "list",
                 "--repo",
                 "pulseengine/meld",
+                "--limit",
+                "100",
                 "--json",
-                "tagName"
+                "tagName,isPrerelease,isDraft"
             ]
         );
-    }
-
-    // rivet: verifies REQ-SCAN-001
-    #[test]
-    fn a_tag_is_read_out_of_the_json_and_trimmed() {
-        assert_eq!(
-            parse_latest_release(r#"{"tagName":"v0.55.1"}"#).unwrap(),
-            "v0.55.1"
-        );
-        assert_eq!(
-            parse_latest_release("{\"tagName\":\"  v1.0.0\\n\"}").unwrap(),
-            "v1.0.0"
-        );
-    }
-
-    /// A blank or missing tag must be an ERROR, never an empty string. Compared
-    /// against a pin, "" reports every payload as moved — and an unattended
-    /// depositor would act on that, signing a layer built from a scan that
-    /// found nothing.
-    // rivet: verifies REQ-SCAN-001
-    #[test]
-    fn a_blank_tag_is_refused_rather_than_compared() {
-        for bad in [
-            r#"{"tagName":""}"#,
-            r#"{"tagName":"   "}"#,
-            r#"{}"#,
-            r#"{"tagName":null}"#,
-        ] {
-            let e = parse_latest_release(bad)
-                .expect_err(&format!("{bad} must not yield a comparable tag"));
-            assert!(
-                e.to_string().contains("every payload as moved"),
-                "the refusal must say what a blank tag would cause: {e}"
-            );
-        }
-        parse_latest_release("not json").expect_err("unreadable output is not a tag");
     }
 }
