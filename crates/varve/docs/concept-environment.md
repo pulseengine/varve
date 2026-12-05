@@ -9,7 +9,7 @@ Every variable varve reads, and which one wins.
 | `XDG_CONFIG_HOME`, `HOME` | the user-level configuration (`varve/config.toml`, shim passthrough; see `varve docs shim`) — only a file outside every repository counts | `~/.config` |
 | `VARVE_REGISTRY_AUTH` | `oci://` pulls against a private registry | none |
 | `VARVE_UPDATE_API` | `varve self-update` only | the GitHub releases API |
-| `VARVE_INSTALL_DIR`, `VARVE_VERSION`, `VARVE_ALLOW_ROOT` | `install.sh` only, never the binary | `~/.varve/bin`, `latest`, refuse |
+| `VARVE_INSTALL_DIR`, `VARVE_VERSION`, `VARVE_ALLOW_ROOT` | `install.sh` only, never the binary | `~/.varve/bin`, the release the script ships in (`latest` in the repository's copy), refuse |
 
 `varve run` and the shims additionally *export* `VARVE_LAYER` and
 `VARVE_LAYER_MANIFEST_DIGEST` into the dispatched tool — provenance handed

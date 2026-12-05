@@ -465,11 +465,31 @@ jobs:
       # what makes "verify the script, then run it" possible at all — a
       # script published outside the signed sums can only ever be trusted
       # on transport, which is the thing varve exists to refuse.
+      # The release's copy defaults to THIS release's tag. Unstamped, a
+      # script fetched from releases/download/<tag>/install.sh installed the
+      # newest release instead: a pinned-looking URL that floats (reported by
+      # spar, whose v0.47.0 CI job installed 0.48.0). The repository's copy
+      # keeps "latest"; VARVE_VERSION and --version still override.
       - name: Stage the install script
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          case "$VERSION" in v[0-9]*) ;; *) echo "::error::not a release tag: $VERSION"; exit 1;; esac
           sh -n install.sh   # a syntax error here would ship a bricked bootstrap
-          cp install.sh release-assets/install.sh
+          LINE='VERSION="${VARVE_VERSION:-latest}"'
+          NEW='VERSION="${VARVE_VERSION:-'"$VERSION"'}"'
+          if [ "$(grep -cxF "$LINE" install.sh)" != 1 ]; then
+            echo "::error::install.sh no longer has exactly one line $LINE to stamp"
+            exit 1
+          fi
+          awk -v old="$LINE" -v new="$NEW" '$0 == old { print new; next } { print }' install.sh \
+            | sed "s|(default: latest)|(default: $VERSION, the release this script ships in)|" \
+            > release-assets/install.sh
+          grep -qxF "$NEW" release-assets/install.sh \
+            || { echo "::error::the stamp did not apply"; exit 1; }
+          sh -n release-assets/install.sh
           chmod 0755 release-assets/install.sh
           ls -la release-assets/install.sh
 
@@ -824,6 +844,22 @@ jobs:
           fi
           # The docs promise `varve docs bootstrap` works on the installed binary.
           "$RUNNER_TEMP/varve-bin/varve" docs bootstrap >/dev/null
+
+      - name: The published script installs its own release by default
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          curl -fsSL -o "$RUNNER_TEMP/install.sh" \
+            "https://github.com/pulseengine/varve/releases/download/${VERSION}/install.sh"
+          VARVE_INSTALL_DIR="$RUNNER_TEMP/varve-own" sh "$RUNNER_TEMP/install.sh"
+          REPORTED=$("$RUNNER_TEMP/varve-own/varve" --version | awk '{print $2}')
+          if [ "${VERSION#v}" != "$REPORTED" ]; then
+            echo "::error::releases/download/${VERSION}/install.sh installed $REPORTED, not ${VERSION#v}"
+            exit 1
+          fi
+          echo "the ${VERSION} script installed ${REPORTED} with no arguments — correct"
 
       - name: Negative control — a checksum mismatch must refuse and write nothing
         env:
