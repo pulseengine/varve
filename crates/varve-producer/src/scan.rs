@@ -58,10 +58,9 @@ pub struct Moved {
     /// The upstream has published ONLY prereleases, and `latest` is the
     /// newest of them.
     ///
-    /// GitHub's "latest release" skips prereleases, so such a repository
-    /// answers "release not found" to the question every other upstream
-    /// answers. That is an upstream that publishes, not one that cannot be
-    /// asked, so the scan reports it instead of failing. It never proposes the
+    /// Such a repository has no stable release to compare against. That is
+    /// an upstream that publishes, not one that cannot be asked, so the scan
+    /// reports it instead of failing. It never proposes the
     /// prerelease itself: whether a realm takes one is a person's call, the
     /// rule `tools/scan-pins.py` in pulseengine-layers already follows.
     pub prerelease_only: bool,
@@ -384,7 +383,7 @@ pub fn compare(
                 // question — `0.2.1` is never equal to `v0.7.2`, so such a
                 // payload would report as moved on every scan, forever.
                 let pinned = t.release.unwrap_or(t.version).to_string();
-                if newest != &pinned && !older_than(newest, &pinned) {
+                if newest != &pinned && !not_newer(newest, &pinned) {
                     moved.push(Moved {
                         name: t.name.to_string(),
                         repo,
@@ -424,15 +423,16 @@ pub fn compare(
     Ok(moved)
 }
 
-/// Is `newest` a LOWER version than `pinned`? Never a move: a scan proposes
-/// going forward. The list already ranks by version, so this answers only when
-/// the pin's own line fell out of the listing window, or a release was pulled.
-/// Tags that do not parse as versions are compared by equality alone, as before.
-fn older_than(newest: &str, pinned: &str) -> bool {
+/// Is `newest` no higher a version than `pinned`? Then it is not a move: a
+/// scan proposes going forward, and `v51.0.0` against `51.0.0` is one version
+/// spelled twice. The list already ranks by version, so a lower answer comes
+/// only from a pin whose line fell out of the listing window, or a pulled
+/// release. Tags that do not parse as versions compare by equality, as before.
+fn not_newer(newest: &str, pinned: &str) -> bool {
     use crate::advisory::Version;
     matches!(
         (Version::parse(newest), Version::parse(pinned)),
-        (Ok(n), Ok(p)) if n < p
+        (Ok(n), Ok(p)) if n <= p
     )
 }
 
@@ -1164,6 +1164,13 @@ mod tests {
         );
         let calm = compare(&m, &older, &no_assets()).unwrap();
         assert!(calm.is_empty(), "a lower version was proposed: {calm:?}");
+        // The same version spelled without its `v` is not a move either.
+        older.insert(
+            "bytecodealliance/wasmtime".to_string(),
+            Ok(Published::from("51.0.0")),
+        );
+        let same = compare(&m, &older, &no_assets()).unwrap();
+        assert!(same.is_empty(), "one version spelled twice moved: {same:?}");
     }
 
     /// Reported for a person, never proposed: whether a realm takes a
