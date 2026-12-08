@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.48.2 — 2026-12-09
+
+*The producer scan answers with an upstream's highest stable release, not
+GitHub's "latest" release, so it no longer proposes a downgrade when an older
+line is patched last. serde_json moves to 1.0.157 for three advisories.*
+
+A patch release, cut on the maintainer's decision of 2026-12-08. It ships
+fixes merged since v0.48.1. It adds no requirement and moves none.
+
+### Fixed
+
+- **`varve-producer scan` proposed a downgrade.** It asked GitHub for the
+  release marked "latest", which is whichever release was published last.
+  When wasmtime patched several lines on the same day, "latest" was v48.0.11
+  and the scan proposed moving a pin of 51.0.0 down to it. The scan now lists
+  up to 100 releases, skips drafts, and takes the highest stable tag. It never
+  proposes a release that is not newer than the pin, and the same version
+  spelled with and without a leading `v` is not a move (#428).
+
+### Security
+
+- **serde_json 1.0.154 to 1.0.157** for RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659 (#429).
+
+### Internal
+
+- The mutation gate splits the varve-core export shard in two, and the
+  report job carries the fork guard (#425, #427).
+
 ## v0.48.1 — 2026-12-02
 
 *`varve verify` no longer reports a `--platform` install as tampered, and the
