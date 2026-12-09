@@ -23,6 +23,8 @@ fixes merged since v0.48.1. It adds no requirement and moves none.
 
 - **serde_json 1.0.154 to 1.0.157** for RUSTSEC-2026-0649, RUSTSEC-2026-0650
   and RUSTSEC-2026-0659 (#429).
+- **serde 1.0.229 to 1.0.230.** 1.0.229 was yanked on crates.io on
+  2026-12-08, and `cargo deny` refuses a yanked crate in the lockfile (#430).
 
 ### Internal
 
