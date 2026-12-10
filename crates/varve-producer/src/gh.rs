@@ -145,7 +145,10 @@ pub enum Newest {
 /// The highest stable release in a `gh release list` answer.
 ///
 /// "Highest" is by version where tags parse as `[v]MAJOR[.MINOR[.PATCH]]`,
-/// so a backport published after a newer line never wins. When no stable tag
+/// so a backport published after a newer line never wins. Only tags named
+/// like the newest published stable tag (the same text before the first
+/// digit) are compared, so tags from a naming scheme the upstream has since
+/// left never win. When no stable tag
 /// parses, gh's own order (newest first) decides. A blank tag is skipped, never
 /// returned: compared against a pin, "" would report every payload as moved.
 pub fn newest_release(stdout: &str) -> Result<Newest, GhError> {
@@ -171,8 +174,19 @@ pub fn newest_release(stdout: &str) -> Result<Newest, GhError> {
         .filter(|(_, pre)| !pre)
         .map(|(t, _)| *t)
         .collect();
+    // Compare only tags named like the newest published stable one: the part
+    // before the first digit. An upstream that renamed its tags keeps the old
+    // ones (binaryen lists `1.39.1` from 2019 beside `version_134.a`), and an
+    // old scheme that parses as a version must not outrank the current one.
+    let family = |t: &str| {
+        t.find(|c: char| c.is_ascii_digit())
+            .map_or(t, |i| &t[..i])
+            .to_string()
+    };
+    let current = stable.first().map(|t| family(t));
     let by_version = stable
         .iter()
+        .filter(|t| current.as_deref() == Some(family(t).as_str()))
         .filter_map(|t| crate::advisory::Version::parse(t).ok().map(|v| (v, *t)))
         .max_by_key(|(v, _)| *v)
         .map(|(_, t)| t);
@@ -602,6 +616,35 @@ mod tests {
         assert_eq!(
             newest_release(r#"[{"tagName":"v2.0.0"},{"tagName":"v3.0.0"}]"#).unwrap(),
             Newest::Stable("v3.0.0".into())
+        );
+    }
+
+    /// An upstream that renamed its tags keeps its old ones: binaryen tags
+    /// `version_134.a` today and still lists `1.39.1` from 2019. Only tags
+    /// named like the newest published stable one are compared, so an old
+    /// scheme that happens to parse as a version never wins.
+    // rivet: verifies REQ-SCAN-001
+    #[test]
+    fn only_tags_named_like_the_newest_are_compared() {
+        let binaryen = rows(&[
+            row("version_134.a", false, false),
+            row("version_133", false, false),
+            row("1.39.1", false, false),
+            row("1.38.48", false, false),
+        ]);
+        assert_eq!(
+            newest_release(&binaryen).unwrap(),
+            Newest::Stable("version_134.a".into())
+        );
+        // The same rule still ranks a backport below the newer line.
+        let mixed = rows(&[
+            row("v48.0.11", false, false),
+            row("51.9.9", false, false),
+            row("v51.0.1", false, false),
+        ]);
+        assert_eq!(
+            newest_release(&mixed).unwrap(),
+            Newest::Stable("v51.0.1".into())
         );
     }
 
