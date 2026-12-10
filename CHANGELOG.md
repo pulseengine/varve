@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.48.3 — 2026-12-10
+
+*The producer scan compares only tags named like an upstream's newest
+release, so a naming scheme the upstream has left never wins.*
+
+A patch release, cut on the maintainer's decision of 2026-12-10. It fixes a
+regression in v0.48.2. It adds no requirement and moves none.
+
+### Fixed
+
+- **`varve-producer scan` in v0.48.2 proposed binaryen 1.39.1.** v0.48.2
+  ranks every stable tag that parses as a version. binaryen tags its releases
+  `version_134.a`, which does not parse, and still lists `1.39.1` from 2019,
+  so the scan proposed moving every binaryen payload down to it. The scan now
+  compares only stable tags that share the newest published stable tag's text
+  before its first digit (`v` for wasmtime, `version_` for binaryen). Run on
+  the real manifests, wasm-layers goes from 14 proposals to 1 and
+  pulseengine-layers' 9 are unchanged (#432). Do not pin v0.48.2 as a
+  realm's scanner.
+
 ## v0.48.2 — 2026-12-09
 
 *The producer scan answers with an upstream's highest stable release, not
