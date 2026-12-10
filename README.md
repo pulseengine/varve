@@ -51,8 +51,10 @@ sh install.sh
 ```
 
 To pin a version, run `sh install.sh --version v0.48.1` or set
-`VARVE_VERSION`. Without either, the script installs the newest release, even
-a copy downloaded from an older release's page (#422).
+`VARVE_VERSION`. Without either, a release after v0.48.1 installs its own
+release, so a script downloaded from `download/<tag>/` stays on that tag. The
+scripts in v0.48.1 and earlier install the newest release (#422), so give them
+`--version`.
 
 <details>
 <summary><b>Convenience path</b> — one line, and weaker</summary>
