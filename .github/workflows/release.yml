@@ -897,3 +897,26 @@ jobs:
             exit 1
           fi
           echo "refused an unsupported platform — correct"
+
+  # A hosted macOS runner shortage cancelled the macOS leg of this check with
+  # no step run on v0.48.3, twice. That leg gates nothing (owner decision,
+  # 2026-12-10; nothing above needs this job), but it must not fail silently:
+  # a red or runner-less leg opens or updates an issue.
+  report-install-script:
+    name: report an install.sh gap
+    needs: [verify-install-script]
+    if: ${{ always() && needs.verify-install-script.result != 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      # The default ref, not the tag: a dispatch that re-checks an older tag
+      # runs from main, which carries the report script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_MATCH: install.sh bootstraps on macos
+        run: bash tools/ci/report-hosted-macos.sh
