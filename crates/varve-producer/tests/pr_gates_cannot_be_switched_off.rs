@@ -38,14 +38,29 @@ const ALLOWED_CONDITIONS: &[&str] = &[
     "always()",
     // upload-a-crash-corpus step: runs only to preserve evidence of a failure
     "failure()",
+    // the coverage rehearsal's second fetch (#421): runs only when the first,
+    // its sole allowed continue-on-error below, failed. It reads a step's
+    // outcome in the same job, which no setting or fork can change, and the
+    // second fetch has no continue-on-error, so a real failure still fails.
+    "steps.fetch-1.outcome == 'failure'",
 ];
 
 /// `continue-on-error` values that are exempt, as (workflow, job, step name or
-/// None for the job level). EMPTY on purpose: no PR workflow uses it today (only
-/// `mutants.yml`, which is not a PR gate, does). A red step that cannot fail
-/// the job is the same hollow green as a skipped one; allow one here, with the
-/// reason, rather than weakening the rule.
-const CONTINUE_ON_ERROR_ALLOWED: &[(&str, &str, Option<&str>)] = &[];
+/// None for the job level). A red step that cannot fail the job is the same
+/// hollow green as a skipped one; allow one here, with the reason, rather than
+/// weakening the rule.
+const CONTINUE_ON_ERROR_ALLOWED: &[(&str, &str, Option<&str>)] = &[
+    // #421: two reads of the run's artifact listing can disagree, so the
+    // coverage rehearsal's first fetch can miss an artifact the wait saw. A
+    // failure here runs a second fetch, which has no continue-on-error; the
+    // job then compares whichever copy landed. The first fetch cannot turn
+    // a missing artifact green on its own.
+    (
+        "ci.yml",
+        "coverage",
+        Some("Fetch it back — the action release.yml depends on, exercised here"),
+    ),
+];
 
 use yaml_rust2::{Yaml, YamlLoader};
 
