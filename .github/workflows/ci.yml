@@ -51,8 +51,10 @@ jobs:
         include:
           - os: ubuntu-latest
             runner: [self-hosted, linux, x64, rust-cpu]
-          - os: macos-latest
-            runner: macos-latest
+          # macOS left this matrix on 2026-12-10 (owner decision): hosted
+          # macOS gates nothing. The same job runs in macos.yml on push to
+          # main, nightly and on dispatch, and files an issue when it is red
+          # or gets no runner.
     # Routes fork PRs to GitHub-hosted runners by default (self-hosted matrix
     # entries only). Fail closed: only a pull_request whose head repository IS
     # this repository, or a non-PR event, reaches the pool. A deleted fork
