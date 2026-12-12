@@ -462,6 +462,8 @@ jobs:
           # a MIXED toolchain is called in every identity report and whether
           # recorded evidence describes the toolchain, beside the resolve.rs
           # that decides which binary an override dispatches.
+          # net.rs joined at v0.49.0 (REQ-PQCTLS-001): it sets the TLS crypto
+          # provider every varve HTTPS agent is built with.
           - shard: varve-core (trust)
             files: >-
               -f crates/varve-core/src/verify.rs
@@ -471,6 +473,7 @@ jobs:
               -f crates/varve-core/src/consumer.rs
               -f crates/varve-core/src/mutationscope.rs
               -f crates/varve-core/src/shellquote.rs
+              -f crates/varve-core/src/net.rs
           # SPLIT AT v0.45.0, BEFORE it cancelled: after the install split this
           # shard still took 68 minutes of its 90 on #316, and key roles PRs 4
           # and 5 grow keyroles.rs and realm.rs. Who may sign what in a realm —

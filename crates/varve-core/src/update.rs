@@ -81,7 +81,7 @@ pub fn check_latest(
     current_version: &str,
     platform: &str,
 ) -> Result<Option<UpdatePlan>, UpdateError> {
-    let agent = ureq::Agent::new_with_defaults();
+    let agent = crate::net::agent_builder().build().new_agent();
     let body = agent
         .get(api_latest_url)
         .header("Accept", "application/vnd.github+json")
@@ -161,7 +161,7 @@ pub fn fetch_verified_binary(
     plan: &UpdatePlan,
     trust: &crate::keyroles::RealmTrust,
 ) -> Result<(Vec<u8>, String), UpdateError> {
-    let agent = ureq::Agent::new_with_defaults();
+    let agent = crate::net::agent_builder().build().new_agent();
     let fetch = |url: &str| -> Result<Vec<u8>, UpdateError> {
         agent
             .get(url)

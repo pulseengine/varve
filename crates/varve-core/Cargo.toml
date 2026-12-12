@@ -39,7 +39,13 @@ toml = "1.1.4"
 # version it builds against wherever no lockfile decides: the fuzz workspace
 # (all five fuzz jobs went red on #279) and `cargo install varve` without
 # --locked. Lift it when sigil ships a wsc that builds against 3.5.
-ureq = ">=3, <3.5"
+ureq = { version = ">=3, <3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+# The TLS crypto provider every varve HTTP client uses: aws-lc-rs, so the key
+# exchange offers X25519MLKEM768 (hybrid post-quantum) first. Owner decision
+# pqc-tls, 2026-12-11. ureq's own `rustls` feature would choose ring, which has
+# no ML-KEM group; `net::agent_config` sets this provider explicitly, because
+# wsc enables ureq's default features and so ring stays compiled in through it.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Reading a binary WIT package (DD-036). The `wit` payload form is the one
 # `wkg`'s local backend reads, so the closure must be derived by DECODING that
 # form — and hand-rolling a component-model reader to avoid a dependency would
@@ -59,6 +65,9 @@ rustix = { version = "1.1.6", features = ["fs"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.11.0"
 tempfile = "3.27.0"
+# A throwaway certificate for the in-process TLS server that the key-exchange
+# test handshakes with. Test-only; the version wsc already brings in.
+rcgen = "0.13.2"
 # The reference ENCODER for binary WIT packages, used only to build fixtures so
 # the closure tests read the same bytes `wkg` writes rather than a shape we
 # invented. Deliberately a dev-dependency: varve decodes WIT packages, it never

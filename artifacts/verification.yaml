@@ -3694,3 +3694,27 @@ artifacts:
       created-by: ai
       model: claude-opus-5-5
       timestamp: 2026-11-24T23:10:00Z
+
+  - id: VER-PQCTLS-001
+    type: verification
+    title: varve's HTTPS agents offer and negotiate X25519MLKEM768
+    status: implemented
+    release: v0.49.0
+    fields:
+      method: automated-test
+      # The handshake test runs a real TLS server in-process that accepts
+      # every group aws-lc-rs supports, classical ones included, and reports
+      # the group it negotiated. Negative control, run 2026-12-12: with the
+      # client provider switched to ring the test fails with
+      # left "X25519", right "X25519MLKEM768".
+      steps:
+        - run: cargo test -p varve-core --lib varve_negotiates_the_hybrid_post_quantum_group
+        - run: cargo test -p varve-core --lib the_shared_agent_offers_the_hybrid_group_first
+        - run: cargo test -p varve-core --lib the_agent_never_carries_authorization_across_a_redirect
+    links:
+      - type: verifies
+        target: REQ-PQCTLS-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T00:00:00Z
