@@ -48,6 +48,7 @@ pub mod manifest;
 pub mod manifestversions;
 pub mod mirror;
 pub mod mutationscope;
+pub mod net;
 pub mod overrides;
 pub mod pin;
 pub mod platform;

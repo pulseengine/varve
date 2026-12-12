@@ -764,7 +764,7 @@ impl RegistryRef {
 /// turns a 401 into an `Err` with the response — and therefore the
 /// `WWW-Authenticate` challenge — discarded.
 fn agent_config() -> ureq::config::Config {
-    ureq::Agent::config_builder()
+    crate::net::agent_builder()
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
         .http_status_as_error(false)
         .build()
@@ -2026,6 +2026,12 @@ mod tests {
         assert!(
             !config.http_status_as_error(),
             "a 401 must arrive as a response so its WWW-Authenticate challenge can be read"
+        );
+        // rivet: verifies REQ-PQCTLS-001
+        assert_eq!(
+            crate::net::first_kx_group(&config).as_deref(),
+            Some("X25519MLKEM768"),
+            "the registry agent must use varve's TLS provider, not ureq's ring fallback"
         );
     }
 

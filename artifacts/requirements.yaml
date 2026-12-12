@@ -5635,3 +5635,30 @@ artifacts:
         target: REQ-OVERRIDE-001
       - type: satisfies
         target: REQ-RUNWITH-001
+
+  - id: REQ-PQCTLS-001
+    type: requirement
+    title: Every varve HTTPS client negotiates the hybrid post-quantum key exchange X25519MLKEM768
+    status: implemented
+    release: v0.49.0
+    description: >
+      Owner decision pqc-tls (2026-12-11): every rustls client in the fleet
+      moves from the ring provider to aws-lc-rs, so X25519MLKEM768 is
+      negotiated. varve's clients are the registry pull (layers, line
+      indexes, line status) and self-update, all on ureq over rustls. Until
+      this change ureq chose ring, which has no ML-KEM group, so every
+      handshake used X25519 alone. varve shall build every HTTPS agent from
+      one function that sets the aws-lc-rs provider on the agent itself.
+      A Cargo feature alone is not enough: wsc enables ureq's default
+      features, which keep ring compiled in, and ureq falls back to ring
+      whenever the agent names no provider. A server that does not offer
+      the hybrid group still gets a classical handshake; that is the
+      server's choice, and varve offers the hybrid group first.
+    tags: [security]
+    fields:
+      priority: must
+      category: non-functional
+    provenance:
+      created-by: ai
+      model: claude-opus-5-5
+      timestamp: 2026-12-12T00:00:00Z
