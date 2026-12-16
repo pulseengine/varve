@@ -5662,3 +5662,33 @@ artifacts:
       created-by: ai
       model: claude-opus-5-5
       timestamp: 2026-12-12T00:00:00Z
+
+  - id: REQ-RELDRYRUN-001
+    type: requirement
+    title: A release can be built at a commit before it is tagged, without signing, attesting or publishing anything
+    status: implemented
+    release: v0.49.0
+    description: >
+      The release matrix builds four Linux targets with cross and one macOS
+      target, and until now the only way to run it was to push a tag. A
+      change that breaks one of those builds (aws-lc-sys under cross, after
+      the move to aws-lc-rs) was first exercised by the release run itself.
+      release.yml shall accept a dispatch with dry_run true and a ref, build
+      the whole matrix at that ref, check the binaries report the version
+      named in tag, and stop. No job that has write permissions, signs,
+      attests, uploads a release asset, publishes a crate or files an issue
+      may run in a dry run, and each such job shall exclude the dry run in
+      its own if: rather than through needs, because a job with always()
+      runs when the jobs it needs were skipped. A dry run also saves no
+      build cache a release restores. A dry run executes the build scripts
+      of the commit it builds in a job sharing the release runs' cache
+      scope, so it builds only a commit already on main; any other ref is
+      refused before anything builds. dry_run defaults to false.
+    tags: [release, security]
+    fields:
+      priority: should
+      category: functional
+    provenance:
+      created-by: ai
+      model: claude-opus-5-5
+      timestamp: 2026-12-16T00:00:00Z
