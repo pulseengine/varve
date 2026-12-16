@@ -15,11 +15,27 @@ on:
       - "v*"
   # Manual re-run for a tag whose initial run failed partway. The tag
   # must already exist; this does not create tags.
+  #
+  # Dry run (REQ-RELDRYRUN-001): dry_run builds the whole target matrix at
+  # `ref` and stops there. `tag` is then the version the build must report
+  # (the tag about to be cut), checked exactly as a release checks it. Every
+  # job that writes, signs, attests, publishes or files an issue carries
+  # `!inputs.dry_run` in its own if:, and release_dry_run.rs fails if one
+  # does not. On a tag push inputs.dry_run is empty, so nothing changes there.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to (re)build (e.g. v0.1.1)"
+        description: "Existing release tag to (re)build (e.g. v0.1.1); in a dry run, the version the build must report"
         required: true
+        type: string
+      dry_run:
+        description: "Build every target at `ref` and publish, sign and attest nothing"
+        required: false
+        type: boolean
+        default: false
+      ref:
+        description: "Dry run only: the commit or branch to build"
+        required: false
         type: string
 
 permissions:
@@ -40,12 +56,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.dry_run && inputs.ref || inputs.tag || github.ref }}
+          # main's history, for the dry-run ancestry check below.
+          fetch-depth: 0
       - name: Assert tag == workspace version
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
+          if [ "$DRY_RUN" = "true" ] && [ -z "$DRY_REF" ]; then
+            echo "::error::a dry run needs ref: the commit or branch to build"
+            exit 1
+          fi
+          # A dry run runs the build scripts of the commit it builds, in a job
+          # that shares this repository's cache scope with release runs. Only
+          # reviewed code may do that: a commit already on main. Every build
+          # job needs this one, so a refusal here builds nothing.
+          if [ "$DRY_RUN" = "true" ]; then
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::dry-run ref $DRY_REF ($(git rev-parse HEAD)) is not on main; a dry run builds only reviewed code"
+              exit 1
+            fi
+          fi
           VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
           TAG_VER="${VERSION#v}"
           CARGO_VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -102,15 +136,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ inputs.dry_run && inputs.ref || inputs.tag || github.ref }}
 
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           targets: ${{ matrix.target }}
 
+      # A dry run restores but never saves: it builds an arbitrary ref, and a
+      # cache it saved under this key would seed the next release build.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-${{ matrix.target }}
+          save-if: ${{ !inputs.dry_run }}
 
       - name: Install cross
         if: matrix.cross
@@ -281,6 +318,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     needs: [build-binaries]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     permissions:
       # Keyless signing + provenance need an OIDC token; release-asset
@@ -750,7 +788,7 @@ jobs:
   crate-identity:
     name: The released crates are the crates.io crates
     needs: [create-release]
-    if: vars.CRATES_PUBLISH_ENABLED == 'true'
+    if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' && !inputs.dry_run }}
     runs-on: ubuntu-24.04
     steps:
       - name: Install cosign
@@ -812,6 +850,7 @@ jobs:
   verify-install-script:
     name: install.sh bootstraps on ${{ matrix.os }}
     needs: [create-release]
+    if: ${{ !inputs.dry_run }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -905,7 +944,7 @@ jobs:
   report-install-script:
     name: report an install.sh gap
     needs: [verify-install-script]
-    if: ${{ always() && needs.verify-install-script.result != 'success' }}
+    if: ${{ always() && !inputs.dry_run && needs.verify-install-script.result != 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
