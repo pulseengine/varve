@@ -32,10 +32,10 @@ fn jobs(w: &Yaml) -> Vec<(String, Yaml)> {
 /// Write permissions, a signing or attesting action, or a command that
 /// publishes or files something: what a dry run must never reach.
 fn can_write_sign_or_publish(job: &Yaml) -> Option<String> {
-    if let Some(all) = job["permissions"].as_str() {
-        if all != "read-all" {
-            return Some(format!("permissions: {all}"));
-        }
+    if let Some(all) = job["permissions"].as_str()
+        && all != "read-all"
+    {
+        return Some(format!("permissions: {all}"));
     }
     if let Some(perms) = job["permissions"].as_hash() {
         for (k, v) in perms {
