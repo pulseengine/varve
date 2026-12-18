@@ -43,6 +43,11 @@ const ALLOWED_CONDITIONS: &[&str] = &[
     // outcome in the same job, which no setting or fork can change, and the
     // second fetch has no continue-on-error, so a real failure still fails.
     "steps.fetch-1.outcome == 'failure'",
+    // fuzz.yml's two corpus-saving steps, which come after the fuzzing and
+    // gate nothing: a pull request must not write the corpus later runs start
+    // from (REQ-FUZZBUILD-001; fuzz_workflow.rs holds the fuzzing step itself
+    // to no condition at all).
+    "github.event_name == 'schedule' && github.ref == 'refs/heads/main'",
 ];
 
 /// `continue-on-error` values that are exempt, as (workflow, job, step name or

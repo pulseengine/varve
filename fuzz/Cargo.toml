@@ -46,4 +46,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "planted_crash"
+path = "fuzz_targets/planted_crash.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

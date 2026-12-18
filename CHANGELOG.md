@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (v0.49.0)
+
+### Internal
+
+- The five required fuzz checks share one build (REQ-FUZZBUILD-001). Each
+  used to compile the same dependencies: on the run measured, 1,856 s of run
+  steps held 305 s of fuzzing. The checks, targets and fuzzing time are
+  unchanged. A check is red if the build did not succeed, if its binary is not
+  the one this run built, or if it does not find a planted crash first.
+  `fuzz/Cargo.lock` is committed, so a new upstream release no longer changes
+  what the checks build. The nightly run on main keeps the inputs it finds, at
+  most 5,000 a target; they used to be discarded.
+
 ## v0.48.5 — 2026-12-23
 
 *On Linux, `install.sh` and `varve self-update` install a varve that does not
