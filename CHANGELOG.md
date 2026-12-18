@@ -12,6 +12,11 @@
   `fuzz/Cargo.lock` is committed, so a new upstream release no longer changes
   what the checks build. The nightly run on main keeps the inputs it finds, at
   most 5,000 a target; they used to be discarded.
+- Every cargo call in CI and in `tools/` scripts that resolves dependencies
+  carries `--locked`, including the release, deposit and system-test jobs, and
+  `cargo deny` audits `fuzz/Cargo.lock` as well as the root lock
+  (REQ-LOCKED-001). A test finds the lockfiles and cargo calls from the tree
+  and fails on one that is not locked, not committed or not audited.
 
 ## v0.48.5 — 2026-12-23
 
