@@ -51,9 +51,9 @@ sh install.sh
 ```
 
 To pin a version, run `sh install.sh --version v0.48.1` or set
-`VARVE_VERSION`. Without either, a release after v0.48.1 installs its own
+`VARVE_VERSION`. Without either, a release after v0.48.3 installs its own
 release, so a script downloaded from `download/<tag>/` stays on that tag. The
-scripts in v0.48.1 and earlier install the newest release (#422), so give them
+scripts in v0.48.3 and earlier install the newest release (#422), so give them
 `--version`.
 
 <details>
