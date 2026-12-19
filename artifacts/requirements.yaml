@@ -5639,8 +5639,8 @@ artifacts:
   - id: REQ-PQCTLS-001
     type: requirement
     title: Every varve HTTPS client negotiates the hybrid post-quantum key exchange X25519MLKEM768
-    status: implemented
-    release: v0.49.0
+    status: verified
+    release: v0.48.4
     description: >
       Owner decision pqc-tls (2026-12-11): every rustls client in the fleet
       moves from the ring provider to aws-lc-rs, so X25519MLKEM768 is
@@ -5666,8 +5666,8 @@ artifacts:
   - id: REQ-RELDRYRUN-001
     type: requirement
     title: A release can be built at a commit before it is tagged, without signing, attesting or publishing anything
-    status: implemented
-    release: v0.49.0
+    status: verified
+    release: v0.48.4
     description: >
       The release matrix builds four Linux targets with cross and one macOS
       target, and until now the only way to run it was to push a tag. A
@@ -5683,7 +5683,9 @@ artifacts:
       build cache a release restores. A dry run executes the build scripts
       of the commit it builds in a job sharing the release runs' cache
       scope, so it builds only a commit already on main; any other ref is
-      refused before anything builds. dry_run defaults to false.
+      refused before anything builds, and every build job checks out the
+      commit that check passed on rather than resolving ref again. dry_run
+      defaults to false.
     tags: [release, security]
     fields:
       priority: should

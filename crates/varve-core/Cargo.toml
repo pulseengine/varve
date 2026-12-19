@@ -43,7 +43,7 @@ ureq = { version = ">=3, <3.5", default-features = false, features = ["rustls-no
 # The TLS crypto provider every varve HTTP client uses: aws-lc-rs, so the key
 # exchange offers X25519MLKEM768 (hybrid post-quantum) first. Owner decision
 # pqc-tls, 2026-12-11. ureq's own `rustls` feature would choose ring, which has
-# no ML-KEM group; `net::agent_config` sets this provider explicitly, because
+# no ML-KEM group; `net::agent_builder` sets this provider explicitly, because
 # wsc enables ureq's default features and so ring stays compiled in through it.
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Reading a binary WIT package (DD-036). The `wit` payload form is the one

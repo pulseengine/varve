@@ -1,5 +1,61 @@
 # Changelog
 
+## v0.48.4 — 2026-12-18
+
+*Every HTTPS connection varve opens offers the hybrid post-quantum key
+exchange X25519MLKEM768 first. A release can be built on every target before
+it is tagged.*
+
+A patch release, cut on the maintainer's decision of 2026-12-18. It adds two
+requirements, REQ-PQCTLS-001 and REQ-RELDRYRUN-001, both moved here from
+v0.49.0.
+
+### Security
+
+- **varve's HTTPS clients use aws-lc-rs and offer X25519MLKEM768 first.**
+  Registry pulls, line indexes, line status and self-update negotiated
+  X25519 alone, because ureq chose the ring provider, which has no ML-KEM
+  group. A server that does not offer the hybrid group still gets a classical
+  handshake (#438).
+
+### Changed
+
+- **Building from source now compiles aws-lc-sys, which needs a C
+  compiler.** Measured on aarch64-apple-darwin: a clean
+  build goes from 195 s to 214 s, `varve` from 11,749,424 to 13,776,048 bytes
+  and `varve-producer` from 10,069,504 to 12,096,320 bytes (#438).
+- **`install.sh` installs the release it was downloaded from.** A script
+  fetched from `releases/download/<tag>/install.sh` used to install the
+  latest release. `VARVE_VERSION` and `--version` still override it. The
+  scripts of v0.48.3 and earlier are unstamped (#426).
+
+### Internal
+
+- `release.yml` takes `dry_run` and `ref`: it builds all five targets at a
+  commit already on main and runs no job that writes, signs or publishes
+  (#440). The build jobs check out the commit the guard checked, not `ref` a
+  second time.
+- Hosted macOS runs after merge and nightly instead of gating pull requests,
+  and a failure or a missing runner opens an issue (#436).
+- The coverage job retries its artifact download once (#435).
+
+### Review
+
+An independent review of v0.48.3..b31a66ae (VER-REVIEW-V0-48-4) found no
+defect that breaks a tag-push release or ships a classical-only client. It
+found two medium and six smaller defects, all fixed in this release.
+
+### Known limits
+
+- The tools varve runs, and `gh`, `oras`, `curl` and `cosign` where varve or
+  `install.sh` call them, choose their own TLS settings.
+- ring is still compiled in through wsc 0.11.0. No varve connection uses it.
+
+### What would prove this release wrong
+
+A varve 0.48.4 registry pull or self-update whose TLS ClientHello does not
+list X25519MLKEM768 first.
+
 ## v0.48.3 — 2026-12-10
 
 *The producer scan compares only tags named like an upstream's newest
