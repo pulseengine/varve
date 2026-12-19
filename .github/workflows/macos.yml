@@ -44,6 +44,7 @@ jobs:
     needs: [rust]
     if: ${{ always() && needs.rust.result != 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read

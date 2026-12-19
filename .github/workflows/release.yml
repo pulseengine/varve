@@ -53,6 +53,7 @@ jobs:
   version-guard:
     name: Tag matches Cargo.toml version
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       # The commit the checks below passed on. A dry run builds this, never
       # inputs.ref again: a branch can move between two checkouts.
@@ -102,6 +103,7 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: version-guard
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -328,6 +330,7 @@ jobs:
     needs: [build-binaries]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       # Keyless signing + provenance need an OIDC token; release-asset
       # upload needs contents: write; build provenance attestation
@@ -798,6 +801,7 @@ jobs:
     needs: [create-release]
     if: ${{ vars.CRATES_PUBLISH_ENABLED == 'true' && !inputs.dry_run }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Install cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
@@ -860,6 +864,7 @@ jobs:
     needs: [create-release]
     if: ${{ !inputs.dry_run }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -955,6 +960,7 @@ jobs:
     needs: [verify-install-script]
     if: ${{ always() && !inputs.dry_run && needs.verify-install-script.result != 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
