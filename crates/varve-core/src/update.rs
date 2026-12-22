@@ -38,6 +38,15 @@ pub enum UpdateError {
     Signature(#[from] VerifyError),
     #[error("downloaded archive does not contain a 'varve' binary")]
     NoBinaryInArchive,
+    #[error(
+        "release {tag} verified, but its varve does not start on this machine ({why}) — nothing \
+         was replaced, {dest} is unchanged"
+    )]
+    DoesNotStart {
+        tag: String,
+        why: String,
+        dest: String,
+    },
     #[error("io error at {path}: {source}")]
     Io {
         path: String,
@@ -71,6 +80,17 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 /// Comparing digests makes a stale version string degrade to a no-op.
 pub fn already_current(running_binary: &[u8], latest_binary: &[u8]) -> bool {
     crate::store::manifest_digest(running_binary) == crate::store::manifest_digest(latest_binary)
+}
+
+/// The builds of varve that run on `platform`, best first. On Linux that is the
+/// static one, which starts whatever the glibc (REQ-UPDATESTART-001); a release
+/// without one has only the gnu build. install.sh chooses the same way.
+fn builds_for(platform: &str) -> Vec<String> {
+    let fallback = platform.to_string();
+    match platform.strip_suffix("-linux-gnu") {
+        Some(arch) => vec![format!("{arch}-linux-musl"), fallback],
+        None => vec![fallback],
+    }
 }
 
 /// Ask the release API for the latest tag and locate this platform's assets.
@@ -108,11 +128,14 @@ pub fn check_latest(
             .and_then(|a| a["browser_download_url"].as_str())
             .map(str::to_string)
     };
-    let archive_name = format!("varve-{tag}-{platform}.tar.gz");
-    let archive_url = find(&archive_name).ok_or_else(|| UpdateError::NoAsset {
-        tag: tag.clone(),
-        platform: platform.to_string(),
-    })?;
+    let (archive_name, archive_url) = builds_for(platform)
+        .iter()
+        .map(|build| format!("varve-{tag}-{build}.tar.gz"))
+        .find_map(|name| find(&name).map(|url| (name, url)))
+        .ok_or_else(|| UpdateError::NoAsset {
+            tag: tag.clone(),
+            platform: platform.to_string(),
+        })?;
     let envelope_url = find("SHA256SUMS.txt.dsse.json")
         .ok_or_else(|| UpdateError::NoEnvelope { tag: tag.clone() })?;
     Ok(Some(UpdatePlan {
@@ -181,8 +204,29 @@ pub fn fetch_verified_binary(
     Ok((binary, digest))
 }
 
-/// Atomically install already-verified successor bytes at `dest`.
-pub fn install_binary(binary: &[u8], dest: &std::path::Path) -> Result<(), UpdateError> {
+/// Start the successor once. Its bytes are verified by now, so this asks only
+/// whether this machine can run them.
+fn starts(binary: &std::path::Path) -> Result<(), String> {
+    let mut command = std::process::Command::new(binary);
+    // Under any other name varve acts as the shim for a tool of that name.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut command, "varve");
+    let out = command
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said: Vec<&str> = said.split_whitespace().collect();
+    Err(format!("{}: {}", out.status, said.join(" ")))
+}
+
+/// Atomically install the already-verified successor `binary` of release `tag`
+/// at `dest`, unless it does not start here.
+pub fn install_binary(tag: &str, binary: &[u8], dest: &std::path::Path) -> Result<(), UpdateError> {
     let io = |path: &std::path::Path, source: std::io::Error| UpdateError::Io {
         path: path.display().to_string(),
         source,
@@ -195,6 +239,14 @@ pub fn install_binary(binary: &[u8], dest: &std::path::Path) -> Result<(), Updat
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| io(&tmp, e))?;
+    }
+    if let Err(why) = starts(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(UpdateError::DoesNotStart {
+            tag: tag.to_string(),
+            why,
+            dest: dest.display().to_string(),
+        });
     }
     std::fs::rename(&tmp, dest).map_err(|e| io(dest, e))?;
     Ok(())
@@ -256,7 +308,7 @@ pub fn perform(
     dest: &std::path::Path,
 ) -> Result<String, UpdateError> {
     let (binary, digest) = fetch_verified_binary(plan, trust)?;
-    install_binary(&binary, dest)?;
+    install_binary(&plan.latest, &binary, dest)?;
     Ok(digest)
 }
 

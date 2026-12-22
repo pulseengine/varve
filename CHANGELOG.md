@@ -8,8 +8,13 @@
   gnu build, and that of v0.48.4 needs glibc 2.38, so it did not start on
   Ubuntu 22.04, Debian 12 or RHEL 9. It now takes the statically linked musl
   build, and the gnu one only for releases that have no other (#443). The gnu
-  archives themselves are unchanged: with a manual download or
-  `varve self-update` on such a system, use the musl archive.
+  archives themselves are unchanged: for a manual download on such a system,
+  take the musl archive.
+- **`varve self-update` takes the static build on Linux too, and starts the
+  new varve once before it replaces the old one.** If it does not start, the
+  update fails and nothing is replaced (#443). The varve that runs decides
+  this, so v0.48.4 and earlier still fetch the gnu build: on a system with
+  glibc older than 2.38, update those with `install.sh`.
 
 ## v0.48.4 — 2026-12-18
 
