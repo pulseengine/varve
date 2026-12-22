@@ -80,8 +80,11 @@ while [ "$#" -gt 1 ]; do
 done
 url="$1"
 case "$url" in
-  */SHA256SUMS.txt) printf '%s  ./%s\n' "$(cat "$FIXTURE/sum")" "$(cat "$FIXTURE/name")" > "$dest" ;;
-  */*.tar.gz) basename "$url" > "$FIXTURE/name"; cp "$FIXTURE/archive.tar.gz" "$dest" ;;
+  */SHA256SUMS.txt)
+    for t in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+      printf '%s  ./varve-v9.9.9-%s.tar.gz\n' "$(cat "$FIXTURE/sum")" "$t"
+    done > "$dest" ;;
+  */*.tar.gz) cp "$FIXTURE/archive.tar.gz" "$dest" ;;
   *) echo "fake curl: unexpected url $url" >&2; exit 22 ;;
 esac
 FAKE

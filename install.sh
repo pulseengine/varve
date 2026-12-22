@@ -123,16 +123,18 @@ detect_target() {
        (a source build is not covered by the release signature — see
         \`varve docs bootstrap\`)."
 			;;
-		Linux/aarch64 | Linux/arm64)  echo "aarch64-unknown-linux-gnu" ;;
-		Linux/x86_64 | Linux/amd64)   echo "x86_64-unknown-linux-gnu" ;;
+		# The static build starts on every Linux. The gnu build needs the glibc
+		# of the machine it was linked on, or a newer one (varve#443).
+		Linux/aarch64 | Linux/arm64)  echo "aarch64-unknown-linux-musl" ;;
+		Linux/x86_64 | Linux/amd64)   echo "x86_64-unknown-linux-musl" ;;
 		*)
 			die "unsupported platform: ${os} ${arch}.
        varve publishes binaries for exactly these targets:
          aarch64-apple-darwin,
          aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu,
          aarch64-unknown-linux-musl, x86_64-unknown-linux-musl
-       (this script selects the gnu build on Linux; the musl archives are
-        statically linked and run where glibc is older or absent)
+       (this script selects the musl build on Linux: it is statically linked
+        and runs whatever the glibc)
        Build from source instead: cargo install varve
        (a source build is not covered by the release signature — see
         \`varve docs bootstrap\`)."
@@ -203,35 +205,48 @@ if [ "$VERSION" = "latest" ]; then
 	VERSION="$(resolve_latest)"
 fi
 
-ARCHIVE="varve-${VERSION}-${TARGET}.tar.gz"
 ASSETS="${RELEASES}/download/${VERSION}"
-
-say "varve ${VERSION}  (${TARGET})"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-# ── Download ──────────────────────────────────────────────────────────────
-step "Downloading ${ARCHIVE}"
-fetch "${ASSETS}/${ARCHIVE}" "${WORK}/${ARCHIVE}" \
-	|| die "download failed: ${ASSETS}/${ARCHIVE}
-       Check the tag exists and that this platform is published for it."
-
+# ── What the release contains ─────────────────────────────────────────────
 step "Downloading SHA256SUMS.txt"
 fetch "${ASSETS}/SHA256SUMS.txt" "${WORK}/SHA256SUMS.txt" \
-	|| die "download failed: ${ASSETS}/SHA256SUMS.txt — refusing to install unverified."
+	|| die "download failed: ${ASSETS}/SHA256SUMS.txt — refusing to install unverified.
+       Check the tag exists."
 
-# ── Verify the archive BEFORE anything is extracted ───────────────────────
 # The sums file lists names as `./<asset>`; match the whole field, never a
 # substring, so one asset name cannot stand in for another.
-expected="$(awk -v want="$ARCHIVE" '
-	{ name = $2; sub(/^\.\//, "", name); sub(/^\*/, "", name)
-	  if (name == want) { print $1; exit } }
-' "${WORK}/SHA256SUMS.txt")"
+sum_of() { # sum_of <asset>
+	awk -v want="$1" '
+		{ name = $2; sub(/^\.\//, "", name); sub(/^\*/, "", name)
+		  if (name == want) { print $1; exit } }
+	' "${WORK}/SHA256SUMS.txt"
+}
+
+ARCHIVE="varve-${VERSION}-${TARGET}.tar.gz"
+expected="$(sum_of "$ARCHIVE")"
+if [ -z "$expected" ]; then
+	case "$TARGET" in
+		*-linux-musl)
+			# Releases before the static builds existed have only the gnu one.
+			TARGET="${TARGET%-musl}-gnu"
+			ARCHIVE="varve-${VERSION}-${TARGET}.tar.gz"
+			expected="$(sum_of "$ARCHIVE")" ;;
+	esac
+fi
+
+say "varve ${VERSION}  (${TARGET})"
 
 [ -n "$expected" ] \
 	|| die "SHA256SUMS.txt for ${VERSION} has no entry for ${ARCHIVE} — refusing to install."
 
+step "Downloading ${ARCHIVE}"
+fetch "${ASSETS}/${ARCHIVE}" "${WORK}/${ARCHIVE}" \
+	|| die "download failed: ${ASSETS}/${ARCHIVE}"
+
+# ── Verify the archive BEFORE anything is extracted ───────────────────────
 actual="$(sha256_of "${WORK}/${ARCHIVE}")"
 
 if [ "$actual" != "$expected" ]; then

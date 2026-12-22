@@ -10,9 +10,7 @@
 //! The rule is one-directional on purpose. Every triple the installer can
 //! SELECT must be built, or `curl | sh` resolves a host to an asset the
 //! release does not have. The reverse is allowed: the release may publish a
-//! target the installer does not hand out by default, which is exactly the
-//! musl case — the archives exist for the layer to ingest before the bootstrap
-//! script changes its default to them.
+//! target the installer does not hand out by default, which is the gnu case.
 //!
 //! What must never drift is the ADVERTISED list: a user reading "varve
 //! publishes binaries for exactly these targets" is owed the truth — in both
