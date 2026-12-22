@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **`install.sh` installs a varve that starts on every Linux.** It took the
+  gnu build, and that of v0.48.4 needs glibc 2.38, so it did not start on
+  Ubuntu 22.04, Debian 12 or RHEL 9. It now takes the statically linked musl
+  build, and the gnu one only for releases that have no other (#443). The gnu
+  archives themselves are unchanged: with a manual download or
+  `varve self-update` on such a system, use the musl archive.
+
 ## v0.48.4 — 2026-12-18
 
 *Every HTTPS connection varve opens offers the hybrid post-quantum key

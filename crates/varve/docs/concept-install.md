@@ -17,10 +17,10 @@ Release binaries exist for exactly these triples:
     aarch64-unknown-linux-gnu   x86_64-unknown-linux-gnu
     aarch64-unknown-linux-musl  x86_64-unknown-linux-musl
 
-`install.sh` maps `uname -s` / `uname -m` onto these (the gnu build on Linux;
-the musl archives are statically linked, for hosts whose glibc is older or
-absent) and **stops** on anything else rather than guessing. Elsewhere, build
-from source (route 4).
+`install.sh` maps `uname -s` / `uname -m` onto these and **stops** on anything
+else rather than guessing. On Linux it takes the musl build, which is statically
+linked and starts whatever the glibc; for a release from before that build
+existed it takes the gnu one. Elsewhere, build from source (route 4).
 
 Intel macOS (`x86_64-apple-darwin`) is no longer built (owner decision,
 2026-11-20). Releases up to and including v0.47.0 carry that archive; later
