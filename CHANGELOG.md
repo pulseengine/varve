@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## v0.48.5 — 2026-12-23
+
+*On Linux, `install.sh` and `varve self-update` install a varve that does not
+depend on the glibc of the machine.*
+
+A patch release from v0.48.4 with these two fixes. The release files are built
+as before.
 
 ### Fixed
 

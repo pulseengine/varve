@@ -3162,7 +3162,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "varve"
-version = "0.48.4"
+version = "0.48.5"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -3185,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "varve-core"
-version = "0.48.4"
+version = "0.48.5"
 dependencies = [
  "criterion",
  "flate2",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "varve-producer"
-version = "0.48.4"
+version = "0.48.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "varve-serve"
-version = "0.48.4"
+version = "0.48.5"
 dependencies = [
  "anyhow",
  "clap",

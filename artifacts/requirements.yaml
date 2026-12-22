@@ -5699,7 +5699,7 @@ artifacts:
     type: requirement
     title: "The installer hands every Linux host a varve that starts there"
     status: implemented
-    release: v0.49.0
+    release: v0.48.5
     description: >
       install.sh installed the gnu build on Linux. That build needs the glibc
       of the machine it was linked on or a newer one; the floor rose from 2.34
@@ -5725,7 +5725,7 @@ artifacts:
     type: requirement
     title: "self-update never replaces a varve that runs with one that does not"
     status: implemented
-    release: v0.49.0
+    release: v0.48.5
     description: >
       varve self-update took the gnu build on Linux and replaced the running
       binary without starting the new one, so on a host whose glibc is older
