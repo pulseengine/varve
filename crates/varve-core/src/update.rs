@@ -232,23 +232,42 @@ pub fn install_binary(tag: &str, binary: &[u8], dest: &std::path::Path) -> Resul
         source,
     };
     // Atomic on the same filesystem: write beside dest, then rename over it.
-    let tmp = dest.with_extension("varve-update-tmp");
-    std::fs::write(&tmp, binary).map_err(|e| io(&tmp, e))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| io(&tmp, e))?;
-    }
-    if let Err(why) = starts(&tmp) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(UpdateError::DoesNotStart {
+    // Absolute, because a bare name is started from PATH, not from here.
+    let tmp = std::path::absolute(dest)
+        .map_err(|e| io(dest, e))?
+        .with_extension("varve-update-tmp");
+    let installed = (|| {
+        write_new(&tmp, binary).map_err(|e| io(&tmp, e))?;
+        starts(&tmp).map_err(|why| UpdateError::DoesNotStart {
             tag: tag.to_string(),
             why,
             dest: dest.display().to_string(),
-        });
+        })?;
+        std::fs::rename(&tmp, dest).map_err(|e| io(dest, e))
+    })();
+    if installed.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, dest).map_err(|e| io(dest, e))?;
+    installed
+}
+
+/// Write an executable file that did not exist before. A leftover of that
+/// name is removed, and a link planted there is not written through.
+fn write_new(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    std::io::Write::write_all(&mut file, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
     Ok(())
 }
 

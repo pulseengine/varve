@@ -101,7 +101,7 @@ It ships in every release, signed and attested like everything else:
 # worse than one that tells you nothing. Pin it deliberately if you want a
 # specific release.
 VERSION=$(gh release view --repo pulseengine/varve --json tagName -q .tagName)
-TARGET=aarch64-apple-darwin   # or x86_64-unknown-linux-gnu, ...
+TARGET=aarch64-apple-darwin   # or x86_64-unknown-linux-musl, ...
 gh release download "$VERSION" --repo pulseengine/varve \
   -p "varve-producer-$VERSION-$TARGET.tar.gz" -p SHA256SUMS.txt
 

@@ -306,3 +306,35 @@ fn a_successor_that_does_not_start_replaces_nothing() {
         assert_eq!(left.len(), 1, "the rejected binary is removed: {left:?}");
     }
 }
+
+// rivet: verifies REQ-UPDATESTART-001
+#[cfg(unix)]
+#[test]
+fn a_bare_name_means_this_directory_and_a_failure_leaves_nothing() {
+    use varve_core::update::install_binary;
+    // The test's own directory: changing it would race with other tests.
+    let name = "varve-bare-name-test";
+    let here = std::env::current_dir().unwrap();
+    let _ = std::fs::remove_file(here.join(name));
+    let done = install_binary("v99.0.0", STARTS, std::path::Path::new(name));
+    let written = std::fs::read(here.join(name));
+    let _ = std::fs::remove_file(here.join(name));
+    done.unwrap();
+    assert_eq!(written.unwrap(), STARTS);
+
+    // The rename fails: the destination is a directory.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("varve");
+    std::fs::create_dir(&dest).unwrap();
+    install_binary("v99.0.0", STARTS, &dest).unwrap_err();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    // A link under the temporary name is replaced, not written through.
+    std::fs::remove_dir(&dest).unwrap();
+    let other = tmp.path().join("other");
+    std::fs::write(&other, "mine").unwrap();
+    std::os::unix::fs::symlink(&other, dest.with_extension("varve-update-tmp")).unwrap();
+    install_binary("v99.0.0", STARTS, &dest).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+    assert!(!dest.is_symlink());
+}
