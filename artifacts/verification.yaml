@@ -3767,13 +3767,49 @@ artifacts:
     type: verification
     title: "install.sh picks the static build on Linux, checked like any other"
     status: verified
-    release: v0.49.0
+    release: v0.48.5
     fields:
       method: automated-test
       steps: cargo test -p varve-producer --test install_static --test release_targets; tools/systest/install-shadow.sh
     links:
       - type: verifies
         target: REQ-INSTALLGLIBC-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T00:00:00Z
+
+  - id: VER-UPDATESTART-001
+    type: verification
+    title: "A successor that does not start is not installed; Linux gets the static one"
+    status: verified
+    release: v0.48.5
+    fields:
+      method: automated-test
+      steps: cargo test -p varve-core --test selfupdate_double; cargo test -p varve --test keyroles_wiring self_update
+    links:
+      - type: verifies
+        target: REQ-UPDATESTART-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T00:00:00Z
+
+  - id: VER-REVIEW-V0-48-5
+    type: verification
+    title: "Independent clean-room review of v0.48.5: v0.48.4..d6b91b1d"
+    status: verified
+    release: v0.48.5
+    tags: [independence, review]
+    fields:
+      baseline: "Independent clean-room review (fresh context, refute-framed) of v0.48.4..87b614a7, 2026-12-22, by a fresh-context reviewer (Claude), and a second look by the same reviewer at the fixes in d6b91b1d. VERDICTS at 87b614a7: install.sh takes the static build for the releases tried (v0.48.4, v0.39.0) and gnu for older ones (v0.38.0, v0.26.0) CONFIRMED; an altered or missing static archive never falls back to gnu CONFIRMED; self-update installs only a verified file it has started REFUTED. FINDINGS, both fixed in d6b91b1d: BLOCKER self-update --to with a bare name looked for the candidate on PATH and could start another file; BLOCKER the texts gave glibc 2.38 for every processor, and aarch64 needs 2.39 since v0.48.0; also a failed rename left the temporary file, and a link planted under its name was written through (both as in v0.48.4). SECOND LOOK: all five claims about the fixes hold; each behaviour the new test names fails when its fix is taken back, except create_new alone, which guards a race the test cannot reach. SEPARATE START TEST: a trial build was started on Ubuntu 22.04 (container with glibc 2.35, x86_64, the server's own kernel, --version only) and printed its version; the v0.48.4 gnu file did not start there. The trial build is not the release file. Not checked: aarch64 on Linux, commands other than --version on Linux, special NSS setups. Follow-ups: the trial start has no timeout; install.sh replaces varve before it is known to start."
+      method: review
+      steps: cargo test -p varve-core --test selfupdate_double; tools/systest/install-shadow.sh
+    links:
+      - type: verifies
+        target: REQ-INSTALLGLIBC-001
+      - type: verifies
+        target: REQ-UPDATESTART-001
     provenance:
       created-by: ai
       model: claude-opus-5-6

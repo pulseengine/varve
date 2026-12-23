@@ -2012,7 +2012,7 @@ fn self_update(store: &Store, check: bool, to: Option<&std::path::Path>) -> anyh
                     plan.latest
                 );
             } else {
-                varve_core::update::install_binary(&binary, &dest)?;
+                varve_core::update::install_binary(&plan.latest, &binary, &dest)?;
                 println!(
                     "varve {current} -> {} installed at {} ({digest})",
                     plan.latest,

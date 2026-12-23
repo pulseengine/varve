@@ -67,8 +67,10 @@ fn serve(tag: &str, assets: BTreeMap<String, Vec<u8>>) -> String {
     format!("http://{addr}/latest")
 }
 
-fn release_fixture(tag: &str, binary: &[u8], sign: bool) -> (String, Vec<u8>, Vec<u8>) {
-    let (sk, pk) = varve_core::generate_root_keypair();
+/// A varve that starts.
+const STARTS: &[u8] = b"#!/bin/sh\n[ \"$*\" = --version ] && echo varve 99.0.0\n";
+
+fn archive(binary: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
         flate2::Compression::default(),
@@ -78,17 +80,25 @@ fn release_fixture(tag: &str, binary: &[u8], sign: bool) -> (String, Vec<u8>, Ve
     header.set_mode(0o755);
     header.set_cksum();
     builder.append_data(&mut header, "varve", binary).unwrap();
-    let targz = builder.into_inner().unwrap().finish().unwrap();
+    builder.into_inner().unwrap().finish().unwrap()
+}
 
-    let platform = varve_core::host_platform();
-    let archive_name = format!("varve-{tag}-{platform}.tar.gz");
-    let digest = varve_core::manifest_digest(&targz);
-    let sums = format!(
-        "{}  ./{archive_name}\n",
-        digest.strip_prefix("sha256:").unwrap()
-    );
+fn release_fixture(tag: &str, binary: &[u8], sign: bool) -> (String, Vec<u8>, Vec<u8>) {
+    release_for(tag, &[(&varve_core::host_platform(), binary)], sign)
+}
+
+/// A release with one archive for each (platform, binary).
+fn release_for(tag: &str, builds: &[(&str, &[u8])], sign: bool) -> (String, Vec<u8>, Vec<u8>) {
+    let (sk, pk) = varve_core::generate_root_keypair();
+    let mut sums = String::new();
     let mut assets = BTreeMap::new();
-    assets.insert(archive_name, targz);
+    for (platform, binary) in builds {
+        let name = format!("varve-{tag}-{platform}.tar.gz");
+        let targz = archive(binary);
+        let digest = varve_core::manifest_digest(&targz);
+        sums += &format!("{}  ./{name}\n", digest.strip_prefix("sha256:").unwrap());
+        assets.insert(name, targz);
+    }
     if sign {
         let envelope =
             varve_core::sign_release_sums(sums.as_bytes(), &sk, "varve-rolling-1").unwrap();
@@ -104,7 +114,7 @@ fn release_fixture(tag: &str, binary: &[u8], sign: bool) -> (String, Vec<u8>, Ve
 // rivet: verifies REQ-UPDATE-001
 #[test]
 fn the_running_binary_verifies_and_installs_its_successor() {
-    let (api, pk, _) = release_fixture("v99.0.0", b"new-varve-bytes", true);
+    let (api, pk, _) = release_fixture("v99.0.0", STARTS, true);
     let plan = check_latest(&api, "0.8.0", &varve_core::host_platform())
         .unwrap()
         .expect("v99 is newer than 0.8.0");
@@ -118,7 +128,7 @@ fn the_running_binary_verifies_and_installs_its_successor() {
     )
     .unwrap();
     assert!(digest.starts_with("sha256:"));
-    assert_eq!(std::fs::read(&dest).unwrap(), b"new-varve-bytes");
+    assert_eq!(std::fs::read(&dest).unwrap(), STARTS);
 }
 
 // rivet: verifies REQ-UPDATE-002
@@ -240,4 +250,91 @@ fn a_successor_signed_by_an_impostor_is_refused_and_nothing_is_replaced() {
         b"current-binary",
         "a refused update must leave the current binary untouched"
     );
+}
+
+// rivet: verifies REQ-UPDATESTART-001
+#[test]
+fn linux_updates_to_the_build_that_needs_no_glibc() {
+    for arch in ["x86_64", "aarch64"] {
+        let (gnu, musl) = (
+            format!("{arch}-unknown-linux-gnu"),
+            format!("{arch}-unknown-linux-musl"),
+        );
+        let named = |builds: &[(&str, &[u8])]| {
+            let (api, _, _) = release_for("v99.0.0", builds, true);
+            check_latest(&api, "0.8.0", &gnu)
+                .unwrap()
+                .unwrap()
+                .archive_name
+        };
+        let both = named(&[(&gnu, STARTS), (&musl, STARTS)]);
+        assert_eq!(both, format!("varve-v99.0.0-{musl}.tar.gz"));
+        // A release with only the gnu build is still an update.
+        let old = named(&[(&gnu, STARTS)]);
+        assert_eq!(old, format!("varve-v99.0.0-{gnu}.tar.gz"));
+        // Another machine's build is not.
+        let (api, _, _) = release_for("v99.0.0", &[("aarch64-apple-darwin", STARTS)], true);
+        let err = check_latest(&api, "0.8.0", &gnu).unwrap_err();
+        assert!(err.to_string().contains(&gnu), "{err}");
+    }
+}
+
+// rivet: verifies REQ-UPDATESTART-001
+#[cfg(unix)]
+#[test]
+fn a_successor_that_does_not_start_replaces_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let cannot_load = b"#!/bin/sh\necho \"version 'GLIBC_2.38' not found\" >&2\nexit 1\n";
+    for (successor, says) in [
+        (cannot_load.as_slice(), "GLIBC_2.38"),
+        (b"\x7fELF of another machine", "does not start"),
+        (b"#!/no/such/loader\n", "does not start"),
+    ] {
+        let (api, pk, _) = release_fixture("v99.0.0", successor, true);
+        let plan = check_latest(&api, "0.8.0", &varve_core::host_platform())
+            .unwrap()
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("varve");
+        std::fs::write(&dest, STARTS).unwrap();
+        std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let trust = varve_core::keyroles::RealmTrust::root_only(&pk).unwrap();
+        let err = perform(&plan, &trust, &dest).unwrap_err().to_string();
+        assert!(err.contains(says) && err.contains("unchanged"), "{err}");
+        assert_eq!(std::fs::read(&dest).unwrap(), STARTS);
+        let left: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "the rejected binary is removed: {left:?}");
+    }
+}
+
+// rivet: verifies REQ-UPDATESTART-001
+#[cfg(unix)]
+#[test]
+fn a_bare_name_means_this_directory_and_a_failure_leaves_nothing() {
+    use varve_core::update::install_binary;
+    // The test's own directory: changing it would race with other tests.
+    let name = "varve-bare-name-test";
+    let here = std::env::current_dir().unwrap();
+    let _ = std::fs::remove_file(here.join(name));
+    let done = install_binary("v99.0.0", STARTS, std::path::Path::new(name));
+    let written = std::fs::read(here.join(name));
+    let _ = std::fs::remove_file(here.join(name));
+    done.unwrap();
+    assert_eq!(written.unwrap(), STARTS);
+
+    // The rename fails: the destination is a directory.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("varve");
+    std::fs::create_dir(&dest).unwrap();
+    install_binary("v99.0.0", STARTS, &dest).unwrap_err();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+
+    // A link under the temporary name is replaced, not written through.
+    std::fs::remove_dir(&dest).unwrap();
+    let other = tmp.path().join("other");
+    std::fs::write(&other, "mine").unwrap();
+    std::os::unix::fs::symlink(&other, dest.with_extension("varve-update-tmp")).unwrap();
+    install_binary("v99.0.0", STARTS, &dest).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+    assert!(!dest.is_symlink());
 }

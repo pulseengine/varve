@@ -520,9 +520,11 @@ fn self_update_in_a_project_pinning_a_roles_realm_installs_only_layer_signed_sum
     let tag = "v99.0.0";
     let mut tarball = tar::Builder::new(flate2::write::GzEncoder::new(
         Vec::new(),
-        flate2::Compression::default(),
+        flate2::Compression::fast(),
     ));
-    let new_binary = b"successor-varve-bytes";
+    // A real varve, because the update starts it before replacing anything,
+    // and under a name that is not `varve` it would act as a tool's shim.
+    let new_binary = std::fs::read(assert_cmd::cargo::cargo_bin("varve")).unwrap();
     let mut header = tar::Header::new_gnu();
     header.set_size(new_binary.len() as u64);
     header.set_mode(0o755);

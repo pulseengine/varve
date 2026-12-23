@@ -1,15 +1,28 @@
 # Changelog
 
-## Unreleased
+## v0.48.5 — 2026-12-23
+
+*On Linux, `install.sh` and `varve self-update` install a varve that does not
+depend on the glibc of the machine.*
+
+A patch release from v0.48.4 with these two fixes. The release files are built
+as before.
 
 ### Fixed
 
 - **`install.sh` installs a varve that starts on every Linux.** It took the
-  gnu build, and that of v0.48.4 needs glibc 2.38, so it did not start on
-  Ubuntu 22.04, Debian 12 or RHEL 9. It now takes the statically linked musl
-  build, and the gnu one only for releases that have no other (#443). The gnu
-  archives themselves are unchanged: with a manual download or
-  `varve self-update` on such a system, use the musl archive.
+  gnu build, which needs glibc 2.38 on x86_64 and 2.39 on aarch64 (v0.48.4;
+  on aarch64 since v0.48.0), so it did not start on Ubuntu 22.04, Debian 12
+  or RHEL 9. It now takes the statically linked musl build, and the gnu one
+  only for releases that have no other (#443). The gnu archives themselves
+  are unchanged: for a manual download on such a system, take the musl
+  archive.
+- **`varve self-update` takes the static build on Linux too, and starts the
+  new varve once before it replaces the old one.** If it does not start, the
+  update fails and nothing is replaced (#443). The varve that runs decides
+  this, so v0.48.4 and earlier still fetch the gnu build: on a system with
+  an older glibc, update those with `install.sh`. The new file has to start
+  beside the target, so `--to` no longer works on a noexec mount.
 
 ## v0.48.4 — 2026-12-18
 

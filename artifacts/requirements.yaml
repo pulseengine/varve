@@ -5699,11 +5699,12 @@ artifacts:
     type: requirement
     title: "The installer hands every Linux host a varve that starts there"
     status: implemented
-    release: v0.49.0
+    release: v0.48.5
     description: >
       install.sh installed the gnu build on Linux. That build needs the glibc
-      of the machine it was linked on or a newer one; in v0.48.4 the floor
-      rose from 2.34 to 2.38, so the installed varve did not start on Ubuntu
+      of the machine it was linked on or a newer one; the floor rose from 2.34
+      to 2.39 in v0.48.0 on aarch64 and to 2.38 in v0.48.4 on x86_64, so the
+      installed varve did not start on Ubuntu
       22.04, Debian 12 or RHEL 9 (varve#443). On Linux install.sh shall
       install the statically linked build whenever the release's checksum
       list names one, and the gnu build only for a release that has no other.
@@ -5715,6 +5716,30 @@ artifacts:
     links:
       - type: traces-to
         target: REQ-LIBCFLOOR-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T00:00:00Z
+
+  - id: REQ-UPDATESTART-001
+    type: requirement
+    title: "self-update never replaces a varve that runs with one that does not"
+    status: implemented
+    release: v0.48.5
+    description: >
+      varve self-update took the gnu build on Linux and replaced the running
+      binary without starting the new one, so on a host whose glibc is older
+      than the build's the user lost varve (varve#443). It shall prefer the
+      statically linked build where the release has one, start the verified
+      successor once before replacing anything, and, when that fails, leave
+      the installed binary unchanged, remove the candidate and say why.
+    tags: [update]
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: traces-to
+        target: REQ-UPDATE-001
     provenance:
       created-by: ai
       model: claude-opus-5-6
