@@ -568,7 +568,19 @@ fn git_ok(root: &std::path::Path, args: &[&str]) -> bool {
 /// What is wrong with the locks under the git work tree `root`: a workspace
 /// with no Cargo.lock, a Cargo.lock git does not track, or one a .gitignore
 /// (any of them, or the global excludes) would ignore.
+///
+/// A copy of the tree without git's data cannot answer the question, so that is
+/// a finding of its own, never a pass. cargo-mutants makes such copies unless
+/// .cargo/mutants.toml sets `copy_vcs = true`.
 fn lockfile_findings(root: &std::path::Path) -> Vec<String> {
+    if !root.join(".git").exists() {
+        return vec![format!(
+            "{}: no .git here, so whether a lock is committed cannot be checked; \
+             a copy of the tree must include it (cargo-mutants: copy_vcs = true \
+             in .cargo/mutants.toml)",
+            root.display()
+        )];
+    }
     let (ws, locks) = cargo_workspaces_and_locks(root);
     let mut wanted: Vec<String> = ws.iter().map(|d| lock_of(d)).collect();
     wanted.extend(locks);
@@ -611,6 +623,22 @@ fn every_cargo_lock_is_committed_and_none_is_ignored() {
         "every Cargo.lock must be committed (REQ-LOCKED-001); a lock that is not \
          resolves fresh in CI on every run:\n  {}",
         bad.join("\n  ")
+    );
+}
+
+/// Negative control: a tree copied without git's data is reported as not
+/// checkable, with the reason, and not as an untracked lock or a pass.
+// rivet: verifies REQ-LOCKED-001
+#[test]
+fn the_lockfile_scan_fails_with_the_reason_when_git_data_is_missing() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(dir.path().join("Cargo.lock"), "version = 4\n").unwrap();
+    let bad = lockfile_findings(dir.path());
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(
+        bad[0].contains("no .git here") && bad[0].contains("copy_vcs = true"),
+        "{bad:?}"
     );
 }
 

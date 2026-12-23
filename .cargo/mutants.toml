@@ -1,0 +1,7 @@
+# cargo-mutants reads its configuration from this path.
+#
+# It runs our tests in a copy of the tree and leaves `.git` out by default. The
+# check that every Cargo.lock is committed (REQ-LOCKED-001, in
+# crates/varve-producer/tests/pr_gates_cannot_be_switched_off.rs) asks git, so
+# without this the unmutated baseline fails and no mutant is tested.
+copy_vcs = true
