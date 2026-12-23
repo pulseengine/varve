@@ -60,6 +60,9 @@ sh install.sh
 > curl -fsSL https://raw.githubusercontent.com/pulseengine/varve/main/install.sh | sh
 > ```
 >
+> To update later, run this script again. Don't use `varve self-update` of
+> v0.48.4 or earlier on these systems: it installs the other build.
+>
 > That script is not covered by the signed checksums above. It still checks the
 > varve it downloads against the release's `SHA256SUMS.txt`, and that file's
 > signature when cosign is installed.
