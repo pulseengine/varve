@@ -50,6 +50,23 @@ sha256sum -c --ignore-missing SHA256SUMS.txt   # macOS: shasum -a 256 -c …
 sh install.sh
 ```
 
+> **Older Linux systems** (Ubuntu 22.04, Debian 12, RHEL 9): the `install.sh`
+> attached to v0.48.4, and `varve self-update` in v0.48.4 and earlier, install
+> a varve that needs glibc 2.38 on x86_64 and 2.39 on aarch64, and does not
+> start there (#443). Until the next release, use the script on `main`, which
+> takes the static build:
+>
+> ```sh
+> curl -fsSL https://raw.githubusercontent.com/pulseengine/varve/main/install.sh | sh
+> ```
+>
+> To update later, run this script again. Don't use `varve self-update` of
+> v0.48.4 or earlier on these systems: it installs the other build.
+>
+> That script is not covered by the signed checksums above. It still checks the
+> varve it downloads against the release's `SHA256SUMS.txt`, and that file's
+> signature when cosign is installed.
+
 To pin a version, run `sh install.sh --version v0.48.1` or set
 `VARVE_VERSION`. Without either, a release after v0.48.3 installs its own
 release, so a script downloaded from `download/<tag>/` stays on that tag. The
