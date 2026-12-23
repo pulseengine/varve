@@ -72,7 +72,7 @@ fn the_pr_gates_run_on_the_pool_and_name_a_class() {
         // is three lines of shell.
         ("ci.yml", 8usize),
         ("systest.yml", 6),
-        ("fuzz.yml", 1),
+        ("fuzz.yml", 2),
         ("mutants.yml", 1),
     ] {
         let w = workflow(name);

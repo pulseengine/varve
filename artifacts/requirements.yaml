@@ -5744,3 +5744,21 @@ artifacts:
       created-by: ai
       model: claude-opus-5-6
       timestamp: 2026-12-22T00:00:00Z
+
+  - id: REQ-FUZZBUILD-001
+    type: requirement
+    title: The five required fuzz checks share one build, and none passes without fuzzing
+    status: implemented
+    release: v0.49.0
+    description: "Evidence, measured on the pull request run of 2026-12-18 18:57Z: the run steps of the five cargo fuzz jobs took 1,856 s, of which 305 s was fuzzing; each job compiled the same dependencies itself. rust-cache did not help: it saved the root target directory while cargo-fuzz builds in fuzz/target, its paths are absolute and contain the runner's own directory, so another runner never finds them, and its key changes with every toolchain installed on the host. Clauses: (1) fuzz.yml builds every target once per run, and the five jobs fuzz that run's binaries, fetched by artifact id and checked against the digests the build job computed before they run. (2) The required check names, the targets and the fuzzing time do not change: 60 s on a pull request and in the merge queue, 600 s nightly. (3) A check whose build did not succeed is red, never skipped, because GitHub counts a skipped required check as passed. (4) The inputs a nightly run on main finds are kept for later runs, reduced to those that add coverage and to at most 5,000 a target. No other run writes them. (5) Every check first fuzzes a target with a planted panic through the same script and is red unless the crash is reported. (6) fuzz/Cargo.lock is committed; the build job proves it current before the build and unchanged after it, because cargo-fuzz has no --locked."
+    tags: [security, process]
+    fields:
+      category: non-functional
+      priority: should
+    links:
+      - type: traces-to
+        target: REQ-FUZZ-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-5
+      timestamp: 2026-12-18T00:00:00Z

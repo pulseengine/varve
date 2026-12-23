@@ -29,30 +29,39 @@ permissions:
   contents: read
 
 jobs:
-  fuzz:
-    name: cargo fuzz (${{ matrix.target }})
+  # ONE build for the five checks (REQ-FUZZBUILD-001). Each check used to build
+  # the same dependencies itself: measured on #442, 1,856 s of run steps held
+  # 305 s of fuzzing. rust-cache could not help. It saved the root `target`
+  # while cargo-fuzz builds in fuzz/target, and its paths are absolute and
+  # contain the runner's own directory, so another runner never finds them.
+  build:
+    name: build the fuzz targets
     # Routes fork PRs to GitHub-hosted runners by default. This is NOT a security
     # boundary: a fork PR can edit this file. Isolation is enforced by the org's
     # smithy runner-group policy and fork-PR approval (pulseengine/warte#35).
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [layer_id, manifest, dsse_verify, pin, realms]
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # nightly is required for -Z sanitizer; toolchain action pins the channel below
         with:
           toolchain: nightly
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: fuzz-${{ matrix.target }}
       - name: Install cargo-fuzz
         run: cargo install --locked cargo-fuzz
-      - name: Fuzz duration
-        id: dur
-        run: echo "secs=${{ github.event_name == 'schedule' && 600 || 60 }}" >> "$GITHUB_OUTPUT"
-      - name: Run ${{ matrix.target }}
+      - name: fuzz/Cargo.lock is current (REQ-FUZZBUILD-001)
+        # fuzz/ is its own workspace with its own committed lock. cargo-fuzz
+        # has no --locked: it runs `cargo build --manifest-path
+        # fuzz/Cargo.toml --target <triple>` (cargo-fuzz 0.13.1,
+        # src/project.rs `fn cargo`). So the lock is proved current here, by
+        # the same nightly cargo, before the build can re-resolve it, and the
+        # step after the build proves the build did not touch it. A required
+        # check that resolves fresh on every run goes red on whatever a new
+        # upstream release breaks.
+        run: cargo +nightly fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Build every target
+        id: build
         # The build target is stated, not inherited. On the self-hosted pool
         # cargo-fuzz resolved its default target to
         # `x86_64-unknown-linux-musl` and the build failed with "sanitizer is
@@ -66,9 +75,86 @@ jobs:
         # depends on which machine picked up the job is proving something
         # different from run to run.
         run: |
-          cargo +nightly fuzz run ${{ matrix.target }} \
-            --target x86_64-unknown-linux-gnu \
-            -- -max_total_time=${{ steps.dur.outputs.secs }} -rss_limit_mb=4096
+          cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+          mkdir fuzz-bin
+          for t in layer_id manifest dsse_verify pin realms planted_crash; do
+            cp "fuzz/target/x86_64-unknown-linux-gnu/release/$t" fuzz-bin/
+          done
+          {
+            echo "sums<<END_OF_SUMS"
+            (cd fuzz-bin && sha256sum -- *)
+            echo END_OF_SUMS
+          } >> "$GITHUB_OUTPUT"
+      - name: the fuzz build did not re-resolve fuzz/Cargo.lock (REQ-FUZZBUILD-001)
+        run: git diff --exit-code -- fuzz/Cargo.lock
+      - name: Hand the targets to the five checks
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # The attempt is in the name, and the checks fetch by id, so a re-run
+          # can never fuzz an earlier attempt's build (#402).
+          name: fuzz-targets-${{ github.run_attempt }}
+          path: fuzz-bin/
+          if-no-files-found: error
+          retention-days: 1
+
+  fuzz:
+    name: cargo fuzz (${{ matrix.target }})
+    needs: build
+    # These five contexts are required, and GitHub counts a SKIPPED required
+    # check as passed. Without always() a failed build would skip all five and
+    # let the PR merge. With it they run, and the first step turns them red.
+    if: always()
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [layer_id, manifest, dsse_verify, pin, realms]
+    env:
+      TARGET: ${{ matrix.target }}
+      FUZZ_SUMS: ${{ needs.build.outputs.sums }}
+    steps:
+      - name: The targets were built
+        env:
+          BUILD: ${{ needs.build.result }}
+        run: |
+          if [ "$BUILD" != success ]; then
+            echo "::error::the fuzz build ended '$BUILD', so $TARGET was not fuzzed"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: fuzz-bin
+          merge-multiple: true
+      - name: Restore the inputs earlier nightly runs found
+        # Read only here. A missing cache is fine: the committed corpus in
+        # fuzz/corpus is always used as well.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus-found
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz duration
+        id: dur
+        run: echo "secs=${{ github.event_name == 'schedule' && 600 || 60 }}" >> "$GITHUB_OUTPUT"
+      - name: A planted crash is found and reported
+        # Through the same script as the real target below. Without this the
+        # check proves that a fuzzer ran, not that it can still turn red.
+        run: |
+          rc=0
+          tools/ci/fuzz-target.sh planted_crash 30 || rc=$?
+          crash=$(find fuzz/artifacts/planted_crash -name 'crash-*' | head -1)
+          if [ "$rc" -eq 0 ] || [ -z "$crash" ]; then
+            echo "::error::the planted crash was not reported (exit $rc, crash file '${crash}')"
+            exit 1
+          fi
+          rm -r fuzz/artifacts/planted_crash fuzz/corpus-new/planted_crash
+      - name: Run ${{ matrix.target }}
+        env:
+          SECS: ${{ steps.dur.outputs.secs }}
+        run: tools/ci/fuzz-target.sh "$TARGET" "$SECS"
       - name: Upload any crash corpus
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -76,3 +162,29 @@ jobs:
           name: fuzz-crash-${{ matrix.target }}
           path: fuzz/artifacts/
           retention-days: 30
+      # Only the nightly run on main keeps what it found, so a pull request
+      # cannot choose what later runs start from. Both steps need every step
+      # above to have passed.
+      - name: Reduce the corpus to the inputs that add coverage
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        # At most 5,000 inputs, smallest first. libFuzzer caps an input at
+        # 4,096 bytes here, so the saved corpus stays under 21 MB a target.
+        env:
+          ASAN_OPTIONS: detect_odr_violation=0
+        run: |
+          mkdir fuzz/corpus-min
+          "fuzz-bin/$TARGET" -merge=1 fuzz/corpus-min \
+            "fuzz/corpus/$TARGET" fuzz/corpus-found "fuzz/corpus-new/$TARGET"
+          # shellcheck disable=SC2012 # libFuzzer names inputs by SHA-1
+          ls -rS fuzz/corpus-min | tail -n +5001 | while read -r f; do
+            rm -- "fuzz/corpus-min/$f"
+          done
+          rm -r fuzz/corpus-found
+          mv fuzz/corpus-min fuzz/corpus-found
+          echo "kept $(find fuzz/corpus-found -type f | wc -l) inputs"
+      - name: Keep the corpus for later runs
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus-found
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
