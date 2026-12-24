@@ -490,6 +490,9 @@ jobs:
     # cancelled at exactly 60:00 on this job's first run against the pool.
     timeout-minutes: 90
     strategy:
+      # The organisation shares its hosted runners. Without a limit the 25
+      # shards took most of them, and other repositories waited for hours.
+      max-parallel: 4
       fail-fast: false
       matrix:
         include:
