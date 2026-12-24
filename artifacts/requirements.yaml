@@ -5762,3 +5762,32 @@ artifacts:
       created-by: ai
       model: claude-opus-5-5
       timestamp: 2026-12-18T00:00:00Z
+
+  - id: REQ-MARKSAPART-001
+    type: requirement
+    title: "Two installs at once keep each other's high-water marks"
+    status: implemented
+    release: v0.49.0
+    description: >
+      The high-water marks of all lines were one file that an install read at
+      its start and wrote back whole at its end. One install with an included
+      layer and an override did the same to itself, because each kept its own
+      copy. Clauses: (1) each accepted
+      counter shall be an entry of its own, named by line and counter, and no
+      entry is ever overwritten or removed; a line's mark is the highest one.
+      (2) The file of earlier versions is still read, the higher number
+      counts, and it is kept up to date for an earlier varve that shares the
+      root, by a rename after it was read again. (3) An install that is
+      stopped at any moment leaves state the next one can read. (4) State that
+      cannot be read stays an error, never a first contact.
+    tags: [security]
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: traces-to
+        target: REQ-ROLLBACK-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-24T00:00:00Z

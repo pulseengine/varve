@@ -149,6 +149,24 @@ artifacts:
       - type: verifies
         target: REQ-ROLLBACK-001
 
+  - id: VER-MARKSAPART-001
+    type: verification
+    title: Marks written side by side, beside the file of earlier versions
+    status: implemented
+    release: v0.49.0
+    fields:
+      method: automated-test
+      steps:
+        - run: cargo test -p varve-core an_install_that_started_earlier_keeps_the_marks_others_wrote_meanwhile
+        - run: cargo test -p varve-core a_mark_holds_when_the_older_file_lost_it_or_is_gone
+        - run: cargo test -p varve-core the_older_file_is_replaced_whole_and_never_written_in_place
+        - run: cargo test -p varve --test override one_install_with_an_include_and_an_override_records_every_line
+        - run: cargo test -p varve-core names_that_are_no_marks_are_ignored_and_an_unreadable_folder_is_an_error
+        - run: cargo test -p varve-core corrupt_state_is_an_error_not_a_reset
+    links:
+      - type: verifies
+        target: REQ-MARKSAPART-001
+
   - id: VER-PATCH-001
     type: verification
     title: Three-part layer grammar with corrective guidance

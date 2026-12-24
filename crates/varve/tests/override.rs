@@ -924,6 +924,49 @@ fn raise_mark(w: &World, line: &str, to: u64) {
     std::fs::write(&path, v.to_string()).unwrap();
 }
 
+// rivet: verifies REQ-MARKSAPART-001
+#[test]
+fn one_install_with_an_include_and_an_override_records_every_line() {
+    // Pin, include and override are each recorded on their own way through the
+    // install; none may put back what it read before the others wrote.
+    let w = world();
+    let (included, _) = put_layer_full(
+        &w.registry,
+        &w.sk,
+        "2026.07.0",
+        "qualified",
+        &[("helper", script("helper"), "")],
+        &[],
+        &[],
+    );
+    put_layer_full(
+        &w.registry,
+        &w.sk,
+        "2026.10.0",
+        "qualified",
+        &[("synth", script("synth-pinned"), "")],
+        &[],
+        &[(&included, "2026.07.0", "acme")],
+    );
+    std::fs::write(
+        w.project.join("varve.toml"),
+        format!(
+            "manifest-version = 1\n[toolchain]\nrealm = \"acme\"\nchannel = \"qualified\"\n\
+             layer = \"2026.10.0\"\n[toolchain.override.synth]\nlayer = \"{OLDER}\"\n\
+             digest = \"{}\"\n",
+            w.older_digest
+        ),
+    )
+    .unwrap();
+    varve(&w).arg("install").assert().success();
+    let marks: std::collections::BTreeMap<String, u64> =
+        serde_json::from_slice(&std::fs::read(marks_file(&w)).unwrap()).unwrap();
+    let older_line = OLDER.rsplit_once('.').unwrap().0;
+    let mut lines = vec!["2026.07", "2026.10", older_line];
+    lines.sort();
+    assert_eq!(marks.keys().map(String::as_str).collect::<Vec<_>>(), lines);
+}
+
 // rivet: verifies REQ-OVERRIDE-001
 #[test]
 fn a_qualified_address_of_an_overridden_tool_runs_the_override() {

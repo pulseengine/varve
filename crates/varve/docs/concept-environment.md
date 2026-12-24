@@ -38,7 +38,7 @@ $VARVE_ROOT/
 ```
 
 A realm namespaces the **whole** effective root, not just `core/`. Looking for
-`$VARVE_ROOT/state/high-water-marks.json` on a realm-pinned project finds
+`$VARVE_ROOT/state/high-water-marks/` on a realm-pinned project finds
 nothing — it is under `realms/<fingerprint>/state/`. Realms partition by
 trust-root fingerprint, so the same layer id under two realms is two different
 installs that never collide.

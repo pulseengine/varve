@@ -2,6 +2,15 @@
 
 ## Unreleased (v0.49.0)
 
+### Fixed
+
+- Two `varve install` runs at the same time keep each other's high-water marks,
+  and one install with an included layer and an override records all of them
+  (REQ-MARKSAPART-001). Each accepted counter is now an entry of its own under
+  `state/high-water-marks/`. `state/high-water-marks.json` is still read and
+  kept up to date for an older varve that shares the folder. Lowering a mark by
+  hand now takes both; see `varve docs recovery`.
+
 ### Internal
 
 - The five required fuzz checks share one build (REQ-FUZZBUILD-001). Each
