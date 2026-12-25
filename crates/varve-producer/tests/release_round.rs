@@ -157,6 +157,34 @@ fn a_round_on_the_same_content_passes() {
 
 // rivet: verifies REQ-MUTATE-004
 #[test]
+fn after_a_merge_of_documents_a_round_by_hand_on_that_commit_passes() {
+    // The pull request has the same content, and its shards were skipped.
+    let w = World::new();
+    w.checks(
+        HEAD,
+        &[(7, "skipped", &["core (a)"]), (7, "success", &[GATE])],
+    );
+    w.stops("not green");
+    w.checks(
+        &w.commit,
+        &[
+            (8, "success", &[GATE]),
+            (9, "success", &["core (a)", "producer", GATE]),
+        ],
+    );
+    let (passed, said) = w.run();
+    assert!(passed, "{said}");
+    assert!(
+        said.contains(&format!("full round on {}", w.commit)),
+        "{said}"
+    );
+    // On a newer commit it is a round for that one, not for this.
+    w.checks(&w.commit, &[(8, "success", &[GATE])]);
+    w.stops("not green");
+}
+
+// rivet: verifies REQ-MUTATE-004
+#[test]
 fn every_reason_to_stop_stops() {
     let w = World::new();
     w.answer(&format!("commits_{HEAD}"), "tree-b\n");
@@ -260,35 +288,86 @@ fn needs(job: &Yaml) -> Vec<String> {
     }
 }
 
+/// GitHub adds success() to an `if:` without a status function, so a job
+/// whose `needs:` failed, was cancelled or was skipped does not run.
+fn runs_after_a_failure(job: &Yaml) -> bool {
+    let cond = format!("{:?}", job["if"]);
+    ["always()", "cancelled()", "failure()"]
+        .iter()
+        .any(|f| cond.contains(f))
+}
+
+fn grants(job: &Yaml) -> Vec<String> {
+    let map = job["permissions"].as_hash().cloned().unwrap_or_default();
+    map.iter()
+        .map(|(k, v)| format!("{}: {}", k.as_str().unwrap(), v.as_str().unwrap()))
+        .collect()
+}
+
+const ASKING: [&str; 3] = ["contents: read", "checks: read", "pull-requests: read"];
+
 // rivet: verifies REQ-MUTATE-004
 #[test]
-fn the_check_comes_before_anything_is_built_or_published() {
-    let release = jobs("release.yml");
-    check_step(&release["version-guard"]);
-    let all = release.as_hash().unwrap();
-    for (id, job) in all {
-        let id = id.as_str().unwrap();
-        // Follow `needs:` up; every other job must reach the guard.
-        let mut open = vec![id.to_string()];
-        let mut seen = Vec::new();
-        while let Some(job) = open.pop() {
-            open.extend(needs(&release[job.as_str()]));
-            seen.push(job);
-        }
+fn nothing_is_built_or_published_unless_the_check_succeeded() {
+    for (file, guard, reports) in [
+        // The one job that runs after a failure files an issue about it.
+        (
+            "release.yml",
+            "version-guard",
+            &["report-install-script"][..],
+        ),
+        ("publish-crates.yml", "round", &[][..]),
+    ] {
+        let all = jobs(file);
+        check_step(&all[guard]);
         assert!(
-            seen.iter().any(|j| j == "version-guard"),
-            "{id} does not wait for version-guard: {job:?}"
+            all[guard]["if"].is_badvalue(),
+            "{file}: the check always runs"
         );
-    }
-
-    let publish = jobs("publish-crates.yml");
-    assert_eq!(publish.as_hash().unwrap().len(), 1);
-    let job = &publish["publish"];
-    let at = check_step(job);
-    for (i, step) in job["steps"].as_vec().unwrap().iter().enumerate() {
-        let text = format!("{step:?}");
-        if text.contains("crates-io-auth-action") || text.contains("cargo publish") {
-            assert!(at < i, "step {i} comes before the check: {text}");
+        for (id, job) in all.as_hash().unwrap() {
+            let id = id.as_str().unwrap();
+            // Follow `needs:` up; every other job must reach the guard.
+            let mut open = vec![id.to_string()];
+            let mut seen = Vec::new();
+            while let Some(job) = open.pop() {
+                open.extend(needs(&all[job.as_str()]));
+                seen.push(job);
+            }
+            assert!(
+                seen.iter().any(|j| j == guard),
+                "{file}: {id} does not wait for {guard}"
+            );
+            assert_eq!(
+                runs_after_a_failure(job),
+                reports.contains(&id),
+                "{file}: {id} may run though the check did not succeed"
+            );
         }
     }
+}
+
+// rivet: verifies REQ-MUTATE-004
+#[test]
+fn only_the_job_that_asks_may_read_checks_and_pull_requests() {
+    for (file, guard) in [
+        ("release.yml", "version-guard"),
+        ("publish-crates.yml", "round"),
+    ] {
+        for (id, job) in jobs(file).as_hash().unwrap() {
+            let id = id.as_str().unwrap();
+            let has = grants(job);
+            if id == guard {
+                assert_eq!(has, ASKING, "{file}: {id}");
+            } else {
+                for right in &ASKING[1..] {
+                    assert!(!has.iter().any(|g| g == right), "{file}: {id} has {right}");
+                }
+            }
+        }
+    }
+    let publish = jobs("publish-crates.yml");
+    assert_eq!(
+        grants(&publish["publish"]),
+        ["id-token: write", "contents: read"]
+    );
 }
