@@ -146,7 +146,7 @@ jobs:
         # The script downloads sha256-pinned zot (the registry) and oras (the
         # pushing client), pushes the deposited layout with the DOCUMENTED
         # recipe (`varve docs deploy`), and installs + verifies from
-        # oci+http://127.0.0.1:15151 into a fresh core. Until this ran,
+        # that registry, on a port of its own, into a fresh core. Until this ran,
         # "resolves in any OCI client" rested on an annotation being spelled
         # right rather than on anything executed.
         run: tools/systest/oci-roundtrip.sh "$RUNNER_TEMP/oci-roundtrip"
