@@ -11,7 +11,7 @@
 #
 # Registry: $REGISTRY (host:port, already running — e.g. a CI service
 # container) or, when unset, a pinned zot binary is downloaded,
-# checksum-verified and launched on 127.0.0.1:$REGISTRY_PORT (default 15151).
+# checksum-verified and launched on a free port of 127.0.0.1 ($REGISTRY_PORT names one).
 #
 # Usage: tools/systest/oci-roundtrip.sh [workdir]
 
