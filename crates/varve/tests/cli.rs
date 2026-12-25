@@ -1894,6 +1894,48 @@ fn a_digest_pinned_older_layer_installs_says_why_and_leaves_the_mark_alone() {
         .stdout(predicate::str::contains("verified").and(predicate::str::contains("by digest")));
 }
 
+// rivet: verifies REQ-MARKSAPART-001
+#[cfg(unix)]
+#[test]
+fn a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was() {
+    let c = consent_scenario(None);
+    // As an older version could leave it: without this line, and longer than
+    // the limit below, so that writing it breaks off in the middle.
+    let marks: std::collections::BTreeMap<String, u64> = (0..20_000)
+        .map(|i| (format!("{}.01", 3000 + i), 1))
+        .collect();
+    let state = c.fx.root.join("state");
+    let file = state.join("high-water-marks.json");
+    std::fs::write(&file, serde_json::to_vec(&marks).unwrap()).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 100; exec \"$0\" install --from \"$1\"",
+        ])
+        .arg(assert_cmd::cargo::cargo_bin("varve"))
+        .arg(&c.newer_layout)
+        .current_dir(&c.fx.project)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", c.fx.root.join("none"))
+        .env("XDG_CONFIG_HOME", c.fx.root.join("none"))
+        .env("VARVE_ROOT", &c.fx.root)
+        .env("VARVE_TRUST_ROOT", &c.pubf)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("high-water-marks.json"), "{said}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(c.mark(), Some(5));
+    let left: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".json."))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 // rivet: verifies REQ-ROLLBACK-002, REQ-ROLLBACK-001
 #[test]
 fn resolution_by_name_is_refused_as_before_even_when_the_line_supports_it() {

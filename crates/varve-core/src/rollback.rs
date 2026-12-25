@@ -211,6 +211,10 @@ impl HighWaterMarks {
 
     /// Record one line's mark: its own entry first, which is what counts, then
     /// the file older versions read.
+    ///
+    /// If the second write fails, on a full disk for example, the install ends
+    /// with an error and the mark stands all the same. That is intended: a mark
+    /// is recorded only after the layer was verified and laid down.
     fn persist(&self, line: &str, mark: u64) -> Result<(), RollbackError> {
         let dir = self.state.join(ENTRIES);
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;

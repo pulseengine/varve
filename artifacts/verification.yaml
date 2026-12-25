@@ -163,6 +163,7 @@ artifacts:
         - run: cargo test -p varve --test override one_install_with_an_include_and_an_override_records_every_line
         - run: cargo test -p varve-core names_that_are_no_marks_are_ignored_and_an_unreadable_folder_is_an_error
         - run: cargo test -p varve-core corrupt_state_is_an_error_not_a_reset
+        - run: cargo test -p varve --test cli a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was
     links:
       - type: verifies
         target: REQ-MARKSAPART-001
