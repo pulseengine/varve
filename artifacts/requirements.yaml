@@ -5777,8 +5777,8 @@ artifacts:
       before it is laid down and after its own mark is recorded, with the marks
       on disk at that time. (2) Before install reports success it shall ask the
       question verify asks, of the pinned layer and of every override, by the
-      same code. (3) A digest in the pin that was accepted as consent stays
-      consent; an override's digest is none.
+      same code. (3) A pin's digest is consent to go below the mark on the
+      same terms whenever the mark is compared; an override's digest is none.
     tags: [security]
     fields:
       priority: must

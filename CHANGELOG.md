@@ -14,8 +14,10 @@
 - `varve install` no longer reports success for a layer that `varve verify`
   refuses as below its line's high-water mark (REQ-INSTALLVERIFY-001). It
   compared once, before fetching, so a newer layer of the line accepted
-  meanwhile, by another install or as an included layer of the same one, went
-  unnoticed. Such an install now ends with exit code 1.
+  meanwhile, by another install or as an included layer or an override of the
+  same one, went unnoticed. Such an install now ends with exit code 1. A project
+  whose override is newer than its pinned layer, on the same line, therefore has
+  to pin that layer by digest, and the line's status has to support it.
 - The message about a damaged `state/high-water-marks.json` names the command
   that leads out.
 

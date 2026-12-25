@@ -707,57 +707,14 @@ fn install_inner(
             .and_then(|doc| doc.min_counter);
     }
 
-    // 4. Anti-rollback, before any blob moves.
-    let mut digest_consent: Option<DigestConsent> = None;
-    match marks.check_with_floor(&manifest, first_contact_floor) {
-        RollbackVerdict::Rollback {
-            line,
-            presented,
-            high_water,
-        } => match (&pin.digest, digest_is_consent) {
-            // REQ-ROLLBACK-002: a digest in the project's pin is a decision a
-            // reviewer saw; resolution by name is the replay REQ-ROLLBACK-001
-            // exists for. The digest was already matched against the
-            // verified manifest in step 3.
-            (Some(_), true) if !source_is_primary => {
-                // Consent LIFTS the mark. A mirror asked after the primary
-                // failed may be lagging a yank, so it cannot grant it.
-                return Err(InstallError::RollbackConsentRefused {
-                    line,
-                    presented,
-                    high_water,
-                    why: "digest consent is only taken from the realm's primary source, and this \
-                          one is a mirror (a mirror may be lagging a yank the primary has made)"
-                        .to_string(),
-                });
-            }
-            (Some(pinned), true) => {
-                match consent_why_not(
-                    &manifest,
-                    &layer_ref,
-                    source,
-                    store.root(),
-                    verifier,
-                    policy.now,
-                ) {
-                    None => {
-                        digest_consent = Some(DigestConsent {
-                            line,
-                            digest: pinned.clone(),
-                            presented,
-                            high_water,
-                        });
-                    }
-                    Some(why) => {
-                        return Err(InstallError::RollbackConsentRefused {
-                            line,
-                            presented,
-                            high_water,
-                            why,
-                        });
-                    }
-                }
-            }
+    // What a layer below its line's mark needs, whenever the mark is asked.
+    //
+    // REQ-ROLLBACK-002: a digest in the project's pin is a decision a reviewer
+    // saw; resolution by name is the replay REQ-ROLLBACK-001 exists for. The
+    // digest was already matched against the verified manifest in step 3.
+    let consent_below = |line: String, presented: u64, high_water: u64| {
+        let digest = match &pin.digest {
+            Some(digest) if digest_is_consent => digest.clone(),
             _ => {
                 return Err(InstallError::Rollback {
                     line,
@@ -765,7 +722,49 @@ fn install_inner(
                     high_water,
                 });
             }
-        },
+        };
+        let why = if source_is_primary {
+            consent_why_not(
+                &manifest,
+                &layer_ref,
+                source,
+                store.root(),
+                verifier,
+                policy.now,
+            )
+        } else {
+            // Consent LIFTS the mark. A mirror asked after the primary failed
+            // may be lagging a yank, so it cannot grant it.
+            Some(
+                "digest consent is only taken from the realm's primary source, and this one is \
+                 a mirror (a mirror may be lagging a yank the primary has made)"
+                    .to_string(),
+            )
+        };
+        match why {
+            None => Ok(DigestConsent {
+                line,
+                digest,
+                presented,
+                high_water,
+            }),
+            Some(why) => Err(InstallError::RollbackConsentRefused {
+                line,
+                presented,
+                high_water,
+                why,
+            }),
+        }
+    };
+
+    // 4. Anti-rollback, before any blob moves.
+    let mut digest_consent: Option<DigestConsent> = None;
+    match marks.check_with_floor(&manifest, first_contact_floor) {
+        RollbackVerdict::Rollback {
+            line,
+            presented,
+            high_water,
+        } => digest_consent = Some(consent_below(line, presented, high_water)?),
         RollbackVerdict::BelowFloor {
             line,
             presented,
@@ -779,6 +778,20 @@ fn install_inner(
         }
         RollbackVerdict::Accept => {}
     }
+    // Asked again later (REQ-INSTALLVERIFY-001): another install may have moved
+    // the mark past this layer, and then it needs the same consent.
+    let still_accepted = |marks: &HighWaterMarks, consent: &mut Option<DigestConsent>| {
+        if let RollbackVerdict::Rollback {
+            line,
+            presented,
+            high_water,
+        } = marks.check(&manifest)
+            && consent.is_none()
+        {
+            *consent = Some(consent_below(line, presented, high_water)?);
+        }
+        Ok::<(), InstallError>(())
+    };
 
     // 5. Fetch blobs; each is accepted only if it matches its signed digest.
     // Platform filtering happens BEFORE any fetch: a foreign entry's blob
@@ -875,7 +888,7 @@ fn install_inner(
     // 6. Lay down, unless another install accepted a newer layer of the line
     // while this one was fetching.
     marks.refresh()?;
-    still_current(marks, &manifest, digest_consent.is_some())?;
+    still_accepted(marks, &mut digest_consent)?;
     let payloads: Vec<crate::store::Payload<'_>> = tools
         .iter()
         .map(|t| crate::store::Payload {
@@ -935,7 +948,7 @@ fn install_inner(
     // Asked once more now that the mark is recorded: of two installs of one
     // line at once, whichever records second sees the other's mark, so the
     // older layer is never reported as installed over a newer one.
-    still_current(marks, &manifest, digest_consent.is_some())?;
+    still_accepted(marks, &mut digest_consent)?;
     if let Some((doc, bytes)) = &accepted_index {
         index_cache.update(&line_str, bytes, doc)?;
     }
@@ -958,27 +971,6 @@ fn install_inner(
         platform: policy.platform.to_string(),
         platform_gaps,
     })
-}
-
-/// Refuse a layer that is below its line's mark by now (REQ-INSTALLVERIFY-001),
-/// unless the pin's digest was already taken as consent to go below it.
-fn still_current(
-    marks: &HighWaterMarks,
-    manifest: &LayerManifest,
-    consented: bool,
-) -> Result<(), InstallError> {
-    match marks.check(manifest) {
-        RollbackVerdict::Rollback {
-            line,
-            presented,
-            high_water,
-        } if !consented => Err(InstallError::Rollback {
-            line,
-            presented,
-            high_water,
-        }),
-        _ => Ok(()),
-    }
 }
 
 /// Why a digest-pinned layer below the mark may NOT be installed on the pin's
@@ -1595,6 +1587,9 @@ mod tests {
                 self.another_install_accepts_a_newer_layer();
             }
             self.inner.fetch_blob(digest)
+        }
+        fn fetch_line_status(&self, layer: &LayerRef) -> Result<Option<Vec<u8>>, SourceError> {
+            self.inner.fetch_line_status(layer)
         }
         // Asked after the layer was laid down, before its mark is recorded.
         fn fetch_attestations(
@@ -2527,6 +2522,54 @@ mod tests {
         )
         .unwrap();
         assert_eq!(f.marks.mark(&"2026.07".parse().unwrap()), Some(2));
+    }
+
+    // rivet: verifies REQ-INSTALLVERIFY-001
+    #[test]
+    fn a_digest_pin_overtaken_by_a_newer_layer_is_asked_for_its_consent_then() {
+        for while_fetching in [true, false] {
+            for supported in [true, false] {
+                let mut f = consent_fixture();
+                let mut inner = std::mem::replace(&mut f.source, MemorySource::new());
+                if supported {
+                    inner = inner.with_line_status(&status_for(
+                        "2026.07",
+                        Some("2027-01-01"),
+                        &[],
+                        &f.sk,
+                    ));
+                }
+                let source = Overtaken {
+                    inner,
+                    root: f.store.root(),
+                    while_fetching,
+                };
+                let result = install(
+                    &digest_pin("2026.07.0", &manifest_digest(&f.older)),
+                    &source,
+                    &AcceptWithRoot(crate::keyroles::test_support::rt(&f.pk)),
+                    &f.store,
+                    &mut f.marks,
+                    &policy(),
+                );
+                if supported {
+                    let consent = result
+                        .expect("the line supports the pinned layer")
+                        .digest_consent
+                        .expect("the install must say so");
+                    assert_eq!((consent.presented, consent.high_water), (1, 9));
+                } else {
+                    let err = result.expect_err("nothing consents");
+                    assert!(
+                        matches!(
+                            err,
+                            InstallError::RollbackConsentRefused { high_water: 9, .. }
+                        ),
+                        "got: {err}"
+                    );
+                }
+            }
+        }
     }
 
     // rivet: verifies REQ-ROLLBACK-002

@@ -91,6 +91,16 @@ pub enum RollbackError {
          layer of each line you use once, one after the other"
     )]
     Corrupt { path: String, reason: String },
+    #[error(
+        "an older varve was writing {path} while this install brought it up to date, and what it \
+         wrote is incomplete: {reason}. It is kept as {copy}. Install once more the newest layer of \
+         the line the older varve was installing"
+    )]
+    Late {
+        path: String,
+        copy: String,
+        reason: String,
+    },
 }
 
 impl HighWaterMarks {
@@ -250,15 +260,17 @@ impl HighWaterMarks {
         let bytes = serde_json::to_vec_pretty(&self.marks).expect("marks serialize");
         let replaced = replace_file(&self.state, &path, &bytes);
         let late = if linked {
-            // Named as the file it was; the second name is gone afterwards.
             let late = read_file(&aside).map_err(|e| match e {
-                RollbackError::Corrupt { reason, .. } => RollbackError::Corrupt {
+                RollbackError::Corrupt { reason, .. } => RollbackError::Late {
                     path: path.display().to_string(),
+                    copy: aside.display().to_string(),
                     reason,
                 },
                 other => other,
             });
-            let _ = std::fs::remove_file(&aside);
+            if late.is_ok() {
+                let _ = std::fs::remove_file(&aside);
+            }
             late
         } else {
             Ok(BTreeMap::new())
@@ -286,18 +298,21 @@ impl HighWaterMarks {
         for &(line, mark) in &missing {
             raise(&mut self.marks, line.to_string(), mark);
         }
+        if missing.is_empty() {
+            return Ok(());
+        }
         self.write_entries(missing, reached)
     }
 
     /// An entry is an empty file, so making its name survive a power cut is
-    /// all there is to make durable, once for all of them.
+    /// all there is to make durable, once for all of them. It is done though an
+    /// entry exists: the install that wrote it may have ended before.
     fn write_entries<'a>(
         &self,
         marks: impl IntoIterator<Item = (&'a str, u64)>,
         reached: &mut dyn FnMut(Step),
     ) -> Result<(), RollbackError> {
         let dir = self.state.join(ENTRIES);
-        let mut written = false;
         for (line, mark) in marks {
             let entry = dir.join(format!("{line}-{mark}"));
             if entry.is_file() {
@@ -305,13 +320,11 @@ impl HighWaterMarks {
             }
             std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
             std::fs::File::create(&entry).map_err(|e| io(&entry, e))?;
-            written = true;
-        }
-        if !written {
-            return Ok(());
         }
         reached(Step::Flushing);
-        sync_dir(&dir)
+        sync_dir(&dir)?;
+        // The folder's own name, for the first entry ever.
+        sync_dir(&self.state)
     }
 }
 
@@ -412,15 +425,24 @@ fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), RollbackErr
     sync_dir(dir)
 }
 
-/// Make a new name in `dir` survive a power cut.
+/// Make a new name in `dir` survive a power cut. Some network and container
+/// file systems cannot flush a folder and say so; there the name is as durable
+/// as they make it, and an install must still be possible.
 fn sync_dir(dir: &Path) -> Result<(), RollbackError> {
     #[cfg(unix)]
-    std::fs::File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| io(dir, e))?;
+    match std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        Err(e) if !cannot_flush_a_folder(e.kind()) => return Err(io(dir, e)),
+        _ => {}
+    }
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+#[cfg(unix)]
+fn cannot_flush_a_folder(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    matches!(kind, InvalidInput | Unsupported)
 }
 
 /// Staleness verdict: how old is the layer's issued-at relative to `now`?
@@ -922,6 +944,56 @@ mod tests {
                 let entries = HighWaterMarks::load(tmp.path()).unwrap();
                 assert_eq!(entries.marks, next.marks);
             }
+        }
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[cfg(unix)]
+    #[test]
+    fn what_an_older_version_left_half_written_at_the_last_moment_is_kept_and_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.06.1", 2)).unwrap();
+        let file = tmp.path().join("state/high-water-marks.json");
+        let err = marks
+            .record(&manifest("2026.07.1", 5), &mut |step| {
+                if step == Step::Replacing {
+                    std::fs::write(&file, br#"{"2026.06": 2, "2026.0"#).unwrap();
+                }
+            })
+            .unwrap_err();
+        let RollbackError::Late { path, copy, .. } = err else {
+            panic!("got: {err}");
+        };
+        assert_eq!(path, file.display().to_string());
+        assert_eq!(std::fs::read(copy).unwrap(), br#"{"2026.06": 2, "2026.0"#);
+        // The file itself is whole, and the next install goes on.
+        let now = HighWaterMarks::load(tmp.path()).unwrap();
+        assert_eq!(now.mark(manifest("2026.06.0", 1).layer.line()), Some(2));
+        assert_eq!(now.mark(manifest("2026.07.0", 1).layer.line()), Some(5));
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
+    fn an_entry_an_ended_install_left_is_flushed_by_the_next() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.07.1", 5)).unwrap();
+        let mut steps = Vec::new();
+        marks
+            .record(&manifest("2026.07.1", 5), &mut |step| steps.push(step))
+            .unwrap();
+        assert_eq!(steps, [Step::Flushing]);
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[cfg(unix)]
+    #[test]
+    fn only_a_file_system_that_cannot_flush_a_folder_is_excused() {
+        use std::io::ErrorKind::*;
+        assert!(cannot_flush_a_folder(InvalidInput) && cannot_flush_a_folder(Unsupported));
+        for kind in [PermissionDenied, StorageFull, NotFound, Other] {
+            assert!(!cannot_flush_a_folder(kind), "{kind:?}");
         }
     }
 
