@@ -214,12 +214,13 @@ impl HighWaterMarks {
     /// Record acceptance of a manifest: raise the line's mark to the
     /// manifest's counter (never lowers) and persist.
     pub fn advance(&mut self, manifest: &LayerManifest) -> Result<(), RollbackError> {
-        self.record(manifest, || ())
+        self.record(manifest, &mut |_| ())
     }
 
     /// The mark's own entry comes first, it is what counts; then the file older
-    /// versions read is brought up to date. `before_replacing` is for tests: it
-    /// runs at the last moment at which an older varve can still write there.
+    /// versions read is brought up to date, but not before every mark it holds
+    /// is an entry on disk. `reached` is for tests, which stop there or write
+    /// what an older varve would.
     ///
     /// If something after the entry fails, on a full disk for example, the
     /// install ends with an error and the mark stands all the same. That is
@@ -227,15 +228,15 @@ impl HighWaterMarks {
     fn record(
         &mut self,
         manifest: &LayerManifest,
-        before_replacing: impl FnOnce(),
+        reached: &mut dyn FnMut(Step),
     ) -> Result<(), RollbackError> {
         let line = manifest.layer.line().to_string();
         raise(&mut self.marks, line.clone(), manifest.counter);
-        self.write_entry(&line, self.marks[&line])?;
+        self.write_entries([(line.as_str(), self.marks[&line])], reached)?;
 
         let path = self.state.join(FILE);
         let old = read_file(&path)?;
-        self.keep(&old)?;
+        self.keep(&old, reached)?;
         self.refresh()?;
         if old == self.marks {
             return Ok(());
@@ -245,7 +246,7 @@ impl HighWaterMarks {
         // second names leaves that moment open.
         let aside = self.state.join(format!(".{FILE}.{:016x}", random()));
         let linked = std::fs::hard_link(&path, &aside).is_ok();
-        before_replacing();
+        reached(Step::Replacing);
         let bytes = serde_json::to_vec_pretty(&self.marks).expect("marks serialize");
         let replaced = replace_file(&self.state, &path, &bytes);
         let late = if linked {
@@ -263,34 +264,64 @@ impl HighWaterMarks {
             Ok(BTreeMap::new())
         };
         replaced?;
-        self.keep(&late?)
+        self.keep(&late?, reached)
     }
 
     /// Give every mark that only the older file holds an entry of its own.
-    fn keep(&mut self, old: &BTreeMap<String, u64>) -> Result<(), RollbackError> {
-        let entries = read_entries(&self.state.join(ENTRIES))?;
-        for (line, &mark) in old {
-            let known = entries.iter().any(|(l, have)| l == line && *have >= mark);
-            if !known && parse_entry(&format!("{line}-{mark}")).is_some() {
-                self.write_entry(line, mark)?;
-                raise(&mut self.marks, line.clone(), mark);
-            }
+    fn keep(
+        &mut self,
+        old: &BTreeMap<String, u64>,
+        reached: &mut dyn FnMut(Step),
+    ) -> Result<(), RollbackError> {
+        let mut entries = BTreeMap::new();
+        for (line, counter) in read_entries(&self.state.join(ENTRIES))? {
+            raise(&mut entries, line, counter);
         }
-        Ok(())
+        let missing: Vec<(&str, u64)> = old
+            .iter()
+            .filter(|&(line, mark)| entries.get(line).is_none_or(|have| have < mark))
+            .filter(|(line, mark)| parse_entry(&format!("{line}-{mark}")).is_some())
+            .map(|(line, &mark)| (line.as_str(), mark))
+            .collect();
+        for &(line, mark) in &missing {
+            raise(&mut self.marks, line.to_string(), mark);
+        }
+        self.write_entries(missing, reached)
     }
 
-    fn write_entry(&self, line: &str, mark: u64) -> Result<(), RollbackError> {
+    /// An entry is an empty file, so making its name survive a power cut is
+    /// all there is to make durable, once for all of them.
+    fn write_entries<'a>(
+        &self,
+        marks: impl IntoIterator<Item = (&'a str, u64)>,
+        reached: &mut dyn FnMut(Step),
+    ) -> Result<(), RollbackError> {
         let dir = self.state.join(ENTRIES);
-        let entry = dir.join(format!("{line}-{mark}"));
-        if entry.is_file() {
+        let mut written = false;
+        for (line, mark) in marks {
+            let entry = dir.join(format!("{line}-{mark}"));
+            if entry.is_file() {
+                continue;
+            }
+            std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+            std::fs::File::create(&entry).map_err(|e| io(&entry, e))?;
+            written = true;
+        }
+        if !written {
             return Ok(());
         }
-        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        std::fs::File::create(&entry)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| io(&entry, e))?;
+        reached(Step::Flushing);
         sync_dir(&dir)
     }
+}
+
+/// The moments in [`HighWaterMarks::record`] a test can stop at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Entries are written and about to be flushed to disk.
+    Flushing,
+    /// Everything is flushed; the older file is about to be replaced.
+    Replacing,
 }
 
 const FILE: &str = "high-water-marks.json";
@@ -348,7 +379,7 @@ fn read_entries(dir: &Path) -> Result<Vec<(String, u64)>, RollbackError> {
     Ok(found)
 }
 
-/// `<line>-<counter>`, exactly as [`HighWaterMarks::write_entry`] writes it; any
+/// `<line>-<counter>`, exactly as [`HighWaterMarks::write_entries`] writes it; any
 /// other name in the folder is not ours.
 fn parse_entry(name: &str) -> Option<(String, u64)> {
     let (line, counter) = name.split_once('-')?;
@@ -822,8 +853,10 @@ mod tests {
         marks.advance(&manifest("2026.06.1", 2)).unwrap();
         let file = tmp.path().join("state/high-water-marks.json");
         marks
-            .record(&manifest("2026.07.1", 5), || {
-                std::fs::write(&file, br#"{"2026.06": 2, "2026.08": 9}"#).unwrap();
+            .record(&manifest("2026.07.1", 5), &mut |step| {
+                if step == Step::Replacing {
+                    std::fs::write(&file, br#"{"2026.06": 2, "2026.08": 9}"#).unwrap();
+                }
             })
             .unwrap();
         assert_eq!(marks.mark(manifest("2026.08.0", 1).layer.line()), Some(9));
@@ -837,6 +870,59 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["high-water-marks", "high-water-marks.json"]);
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
+    fn an_install_that_ends_at_any_step_loses_no_mark() {
+        // First the steps of a whole one: every flush comes before the
+        // replacement, and what the older file held is flushed by then too.
+        let start = || {
+            let tmp = tempfile::tempdir().unwrap();
+            let state = tmp.path().join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(
+                state.join("high-water-marks.json"),
+                br#"{"2026.05": 3, "2026.06": 7}"#,
+            )
+            .unwrap();
+            tmp
+        };
+        let mut steps = Vec::new();
+        HighWaterMarks::load(start().path())
+            .unwrap()
+            .record(&manifest("2026.07.1", 5), &mut |step| steps.push(step))
+            .unwrap();
+        assert_eq!(steps, [Step::Flushing, Step::Flushing, Step::Replacing]);
+
+        for (last, step) in steps.iter().enumerate() {
+            let tmp = start();
+            let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+            let mut at = 0;
+            let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                marks.record(&manifest("2026.07.1", 5), &mut |_| {
+                    assert!(at < last, "the process ends here");
+                    at += 1;
+                })
+            }));
+            assert!(ended.is_err());
+            // The next install finds every mark; the new layer's as well,
+            // because its entry was written before the first step.
+            let next = HighWaterMarks::load(tmp.path()).unwrap();
+            for (layer, mark) in [("2026.05.0", 3), ("2026.06.0", 7), ("2026.07.0", 5)] {
+                assert_eq!(
+                    next.mark(manifest(layer, 1).layer.line()),
+                    Some(mark),
+                    "{layer} after step {last}"
+                );
+            }
+            // Once the replacement is due, the entries alone hold them all.
+            if *step == Step::Replacing {
+                std::fs::remove_file(tmp.path().join("state/high-water-marks.json")).unwrap();
+                let entries = HighWaterMarks::load(tmp.path()).unwrap();
+                assert_eq!(entries.marks, next.marks);
+            }
+        }
     }
 
     // rivet: verifies REQ-MARKSAPART-001
