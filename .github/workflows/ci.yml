@@ -14,6 +14,8 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  # A full mutation round by hand, for a commit no pull request ran one on.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -466,7 +468,10 @@ jobs:
     # optional the next time the file list changes.
     name: cargo mutants (${{ matrix.shard }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # Not on a push to main: main only takes pull requests that are up to date,
+    # so what lands is the content the round on the pull request already ran on.
+    # A round on any other commit is started by hand (docs/releasing.md).
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.code != 'false' }}
     # MEASURED, then reverted. These five shards moved to the pool with the
     # rest of the gates and it made them worse, because they are the one job
     # shape a shared host cannot absorb: 21-39 minutes each, five wide, and
@@ -882,17 +887,23 @@ jobs:
     steps:
       - name: Every shard must have passed
         env:
+          EVENT: ${{ github.event_name }}
           RESULT: ${{ needs.mutants.result }}
           CODE: ${{ needs.changes.outputs.code }}
         run: |
           set -euo pipefail
-          echo "shard result: $RESULT; detector code=$CODE"
-          # The one sanctioned skip: the detector ran and classified the change
+          echo "event: $EVENT; shard result: $RESULT; detector code=$CODE"
+          # Two skips are meant, and no other. The first: the detector ran and classified the change
           # as docs-only (code=false, never empty), so the shards were skipped
           # by their `if:`. A failed detector leaves CODE empty and the shards
           # run, so this cannot turn a failure into a pass.
           if [ "$RESULT" = "skipped" ] && [ "$CODE" = "false" ]; then
             echo "docs-only change: no mutable source, shards skipped"
+            exit 0
+          fi
+          # The second: a push to main.
+          if [ "$RESULT" = "skipped" ] && [ "$EVENT" = "push" ]; then
+            echo "not repeated on main; the full round ran on the pull request"
             exit 0
           fi
           # `success` only. A skipped or cancelled matrix is NOT a pass — a

@@ -32,6 +32,12 @@ fn workflow(name: &str) -> String {
 const ALLOWED_CONDITIONS: &[&str] = &[
     // a required job: runs unless cancelled or the change touched no code
     "!cancelled() && needs.changes.outputs.code != 'false'",
+    // the mutation shards: a pull request always runs them, a push to main does
+    // not repeat them (REQ-MUTATE-004; mutants_gate.rs holds the gate behind)
+    "!cancelled() && github.event_name != 'push' && needs.changes.outputs.code != 'false'",
+    // the clippy job on the newest stable Rust, which no rule requires: only on
+    // pull requests, so that it cannot turn a run on main red
+    "!cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code != 'false'",
     // the same, for jobs that do not run in the merge queue
     "!cancelled() && github.event_name != 'merge_group' && needs.changes.outputs.code != 'false'",
     // the aggregate gates, which must run to turn a skipped shard red

@@ -17,6 +17,12 @@
   `cargo deny` audits `fuzz/Cargo.lock` as well as the root lock
   (REQ-LOCKED-001). A test finds the lockfiles and cargo calls from the tree
   and fails on one that is not locked, not committed or not audited.
+- The full mutation round runs on the pull request and is not repeated on main,
+  and at most four shards run at once (REQ-MUTATE-004). Before a tag, the
+  content is compared with the content the round ran on; see
+  `docs/releasing.md`.
+- CI and the release build use Rust 1.100.0 by name instead of the newest stable
+  release. A job no rule requires runs clippy with the newest one.
 
 ## v0.48.5 — 2026-12-23
 
