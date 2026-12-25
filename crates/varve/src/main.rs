@@ -581,6 +581,47 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Write down which binary this build uses for each tool.
+    ///
+    /// Run it in the job that runs the tools, with that job's PATH. The file
+    /// goes to `varve compare-toolchains`. It records facts and judges none, so
+    /// it exits 0 also for a tool that is not the layer's.
+    RecordToolchain {
+        /// The project's name, as the comparison will ask for it.
+        #[arg(long)]
+        project: String,
+        /// A tool, or NAME=PATH where the build runs it by path. Repeatable.
+        #[arg(long = "tool", value_name = "NAME[=PATH]", required = true)]
+        tools: Vec<String>,
+        /// Where to write the record.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Do several projects build with one identical toolchain?
+    ///
+    /// Compares the binaries their builds recorded, by hash. Exits 1 when one
+    /// differs, is not the layer's, or could not be determined. Does not check
+    /// whether a layer was withdrawn or has known problems.
+    CompareToolchains {
+        /// A project that must be in the comparison. Repeatable.
+        #[arg(long = "project", value_name = "NAME", required = true)]
+        projects: Vec<String>,
+        /// A tool every project must have recorded. Repeatable.
+        #[arg(long = "tool", value_name = "NAME", required = true)]
+        tools: Vec<String>,
+        /// Accepted differences, each with a reason and an expiry date.
+        #[arg(long, value_name = "FILE")]
+        exceptions: Option<PathBuf>,
+        /// Refuse a record older than this.
+        #[arg(long, value_name = "DAYS", default_value_t = 14)]
+        max_age_days: i64,
+        /// Machine-readable report on stdout.
+        #[arg(long)]
+        json: bool,
+        /// The records.
+        #[arg(value_name = "RECORD", required = true)]
+        records: Vec<PathBuf>,
+    },
     /// (CI) Sign a statement tying an attestation to a layer.
     ///
     /// The statement says "this digest, of this kind, from this producer,
@@ -1112,6 +1153,27 @@ fn run() -> anyhow::Result<Outcome> {
         }
         Cmd::Sbom { layer, format, out } => {
             sbom_cmd(&store, layer.as_deref(), &format, out.as_deref())
+        }
+        Cmd::RecordToolchain {
+            project,
+            tools,
+            out,
+        } => record_toolchain(&store, &project, &tools, &out),
+        Cmd::CompareToolchains {
+            projects,
+            tools,
+            exceptions,
+            max_age_days,
+            json,
+            records,
+        } => {
+            let demand = varve_core::toolchain::Demand {
+                projects: &projects,
+                tools: &tools,
+                today: &today_rfc3339().chars().take(10).collect::<String>(),
+                max_age_days,
+            };
+            compare_toolchains(&records, &demand, exceptions.as_deref(), json)
         }
         Cmd::Status { from_file, json } => {
             status(&store, from_file.as_deref(), json).map(|o| outcome = o)
@@ -7748,6 +7810,433 @@ fn load_pin() -> anyhow::Result<(Pin, PathBuf)> {
     let pin =
         Pin::load(&path).with_context(|| format!("cannot load the pin {}", path.display()))?;
     Ok((pin, root))
+}
+
+/// `varve record-toolchain` (REQ-PINCHECK-001).
+fn record_toolchain(
+    store: &Store,
+    project: &str,
+    tools: &[String],
+    out: &std::path::Path,
+) -> anyhow::Result<()> {
+    use varve_core::toolchain::{FORMAT, NOT_CHECKED, Record};
+    let ctx = dispatch_ctx(store)?;
+    let resolved = resolve(&ctx.pin, &ctx.store)?;
+    vouch_for_resolved(&ctx, &resolved)?;
+    let mut used = Vec::new();
+    for spec in tools {
+        let (name, path) = match spec.split_once('=') {
+            Some((name, path)) => (name, Some(path)),
+            None => (spec.as_str(), None),
+        };
+        if name.is_empty() || name.contains('/') {
+            bail!("--tool {spec}: give the name the build uses, such as `loom` or `loom=PATH`");
+        }
+        let theirs = signed_source(&ctx, &resolved, name);
+        used.push(used_tool(&ctx, &resolved, name, path, theirs));
+    }
+    let names: Vec<String> = used.iter().map(|t| t.tool.clone()).collect();
+    let search = outside_installs(&ctx.root, &names);
+    let record = Record {
+        format: FORMAT,
+        project: project.to_string(),
+        commit: git_in(&ctx.root, &["rev-parse", "HEAD"])
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string()),
+        recorded_on: today_rfc3339().chars().take(10).collect(),
+        platform: varve_core::host_platform(),
+        layer: resolved.layer.layer.to_string(),
+        layer_digest: resolved.layer.digest.clone(),
+        tools: used,
+        search_error: search.as_ref().err().cloned(),
+        outside_installs: search.ok(),
+        not_checked: NOT_CHECKED.iter().map(|s| s.to_string()).collect(),
+    };
+    let text = serde_json::to_string_pretty(&record).expect("a record serialises") + "\n";
+    std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
+    print!("{}", describe_record(&record));
+    print!("{}", describe_rest(&record));
+    println!("{}", varve_core::toolchain::not_checked_line());
+    println!("recorded in {}", out.display());
+    Ok(())
+}
+
+/// The trust that vouches for a layer of `realm`: the pin's own, or that of
+/// the realm a composition names.
+fn trust_for(ctx: &ProjectCtx, realm: &str) -> Option<varve_core::keyroles::RealmTrust> {
+    match ctx.realm.as_ref().filter(|r| r.name != realm) {
+        Some(_) => realm_trusts(&ctx.root).ok()?.remove(realm),
+        None => ctx_trust(ctx).ok(),
+    }
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr);
+        Err(why.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// The repository's build files that fetch a tool themselves, or why they
+/// could not be searched, which the comparison counts as a failure.
+fn outside_installs(
+    root: &std::path::Path,
+    tools: &[String],
+) -> Result<Vec<varve_core::toolchain::OutsideInstall>, String> {
+    // The whole repository: a pin in a subdirectory shares its workflows.
+    let top = git_in(root, &["rev-parse", "--show-toplevel"])?;
+    // Paths are bytes: one read as text and changed on the way is a file that
+    // "is not there".
+    let path_of = |bytes: &[u8]| {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    };
+    let top = path_of(top.strip_suffix(b"\n").unwrap_or(&top));
+    let mut found = Vec::new();
+    let listing = git_in(&top, &["ls-files", "-z"])?;
+    for file in listing.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let path = top.join(path_of(file));
+        let file = String::from_utf8_lossy(file);
+        // A submodule or a link to a directory holds no lines of its own.
+        if path.is_dir() {
+            continue;
+        }
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            // Tracked and not there: no build can run it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{file}: {e}")),
+        };
+        if varve_core::toolchain::is_build_file(&file, &text) {
+            found.extend(varve_core::toolchain::outside_installs(&file, &text, tools));
+        }
+    }
+    Ok(found)
+}
+
+/// Which file runs when the build says `name`, and whether a verified layer
+/// signed those bytes for that tool.
+fn used_tool(
+    ctx: &ProjectCtx,
+    resolved: &varve_core::Resolved,
+    name: &str,
+    given: Option<&str>,
+    theirs: Option<SignedTool>,
+) -> varve_core::toolchain::UsedTool {
+    let mut used = varve_core::toolchain::UsedTool {
+        tool: name.to_string(),
+        path: None,
+        sha256: None,
+        version: None,
+        from: None,
+        undetermined: None,
+    };
+    let pinned = dispatch_target(resolved, name).map(|(_, path)| path.to_path_buf());
+    let found = match given {
+        Some(path) => Some(PathBuf::from(path)),
+        None => varve_core::shadow::resolve_in(std::env::var_os("PATH").as_deref(), name),
+    };
+    // Not on PATH at all: `varve run` is the only way the build can reach it.
+    let path = match found {
+        Some(path) if !is_shim_for(ctx, &path, name, pinned.as_deref()) => path,
+        _ => match &pinned {
+            Some(path) => path.clone(),
+            None => {
+                used.undetermined = Some("it is neither on PATH nor in the pinned layer".into());
+                return used;
+            }
+        },
+    };
+    let read = std::fs::read(&path).map_err(|e| e.to_string());
+    let sha256 = match read {
+        Ok(_) if !executable(&path) => Err("it is not executable".to_string()),
+        Ok(bytes) => Ok(varve_core::manifest_digest(&bytes)),
+        Err(e) => Err(e),
+    };
+    let sha256 = match sha256 {
+        Ok(sha256) => sha256,
+        Err(why) => {
+            used.undetermined = Some(format!("{}: {why}", path.display()));
+            return used;
+        }
+    };
+    if let Some(theirs) = theirs
+        && theirs.digest == sha256
+    {
+        used.from = Some(theirs.source);
+        used.version = theirs.version;
+    }
+    used.path = Some(path.display().to_string());
+    used.sha256 = Some(sha256);
+    used
+}
+
+#[cfg(unix)]
+fn executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &std::path::Path) -> bool {
+    true
+}
+
+/// Does running `path` make a varve dispatch `name` to `pinned`?
+///
+/// A shim is this varve or another one under the tool's name. For another one
+/// the file name is only a hint, so it is asked which file it would run.
+fn is_shim_for(
+    ctx: &ProjectCtx,
+    path: &std::path::Path,
+    name: &str,
+    pinned: Option<&std::path::Path>,
+) -> bool {
+    // A shim dispatches by the name it is called under.
+    if name == "varve" || path.file_name() != Some(name.as_ref()) {
+        return false;
+    }
+    let same_file = |a: &std::path::Path, b: &std::path::Path| {
+        let size = |p| std::fs::metadata(p).map(|m| m.len()).ok();
+        size(a).is_some() && size(a) == size(b) && std::fs::read(a).ok() == std::fs::read(b).ok()
+    };
+    if std::env::current_exe().is_ok_and(|me| same_file(path, &me)) {
+        return true;
+    }
+    // Every link on the way counts: loom -> varve -> varve-0.49.0.
+    let mut link = path.to_path_buf();
+    let mut called_varve = false;
+    for _ in 0..16 {
+        let Ok(to) = std::fs::read_link(&link) else {
+            break;
+        };
+        link = link.parent().map_or(to.clone(), |dir| dir.join(&to));
+        called_varve |= link
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("varve"));
+    }
+    if !called_varve {
+        return false;
+    }
+    let answer = std::process::Command::new(&link)
+        .args(["which", name])
+        .current_dir(&ctx.root)
+        .output();
+    answer.is_ok_and(|a| {
+        let said = String::from_utf8_lossy(&a.stdout);
+        a.status.success() && said.lines().next().map(std::path::Path::new) == pinned
+    })
+}
+
+/// What a verified layer signs for one tool.
+struct SignedTool {
+    source: varve_core::toolchain::Source,
+    version: Option<String>,
+    /// For this machine.
+    digest: String,
+}
+
+/// The layer that provides the pinned `name`, the version it states and the
+/// digests it signs. `None` unless the layer verifies against its own realm's
+/// root and the stored file is what it signed.
+fn signed_source(
+    ctx: &ProjectCtx,
+    resolved: &varve_core::Resolved,
+    name: &str,
+) -> Option<SignedTool> {
+    let (_, pinned) = dispatch_target(resolved, name)?;
+    let (provider, _) = resolved
+        .qualified
+        .iter()
+        .find(|(p, path)| p.tool == name && path == pinned)?;
+    let (_, layer) = ctx.store.find_anywhere(&provider.digest).ok()??;
+    let trust = trust_for(ctx, &provider.realm)?;
+    let verifier = varve_core::PinnedKeyVerifier::from_trust(trust);
+    let platform = varve_core::host_platform();
+    let varve_core::consumer::PayloadStatus::Verified { digest, .. } =
+        varve_core::consumer::payload_status(&ctx.store, &layer, &verifier, name, &platform)
+    else {
+        return None;
+    };
+    let manifest = std::fs::read(layer.root.join("layer.json")).ok()?;
+    let manifest = varve_core::LayerManifest::parse(&manifest).ok()?;
+    // By name as well: two tools may share their bytes and not their version.
+    let entries: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|e| e.annotations.get("eu.pulseengine.tool").map(String::as_str) == Some(name))
+        .collect();
+    Some(SignedTool {
+        source: varve_core::toolchain::Source {
+            realm: provider.realm.clone(),
+            layer: provider.layer.clone(),
+            digest: provider.digest.clone(),
+        },
+        version: entries
+            .iter()
+            .find(|e| e.digest == digest)
+            .and_then(|e| e.annotations.get("eu.pulseengine.tool.version").cloned()),
+        digest,
+    })
+}
+
+/// What a record holds beside the tools, so that nobody reads three clean
+/// lines and misses the rest.
+fn describe_rest(r: &varve_core::toolchain::Record) -> String {
+    let mut out = String::new();
+    match &r.outside_installs {
+        None => out.push_str(&format!(
+            "  the build files could not be searched: {}\n",
+            r.search_error.as_deref().unwrap_or("?")
+        )),
+        Some(lines) if !lines.is_empty() => {
+            out.push_str(&format!(
+                "  {} line(s) of the build files get a tool from elsewhere:\n",
+                lines.len()
+            ));
+            for l in lines {
+                out.push_str(&format!("    {}:{} {}\n", l.file, l.line, l.text));
+            }
+        }
+        Some(_) => {}
+    }
+    out
+}
+
+fn describe_record(r: &varve_core::toolchain::Record) -> String {
+    let mut out = format!("{} on {}, layer {}\n", r.project, r.platform, r.layer);
+    for t in &r.tools {
+        let line = match (&t.undetermined, &t.from, &t.sha256) {
+            (Some(why), _, _) => format!("could not be determined: {why}"),
+            (None, Some(from), Some(sha)) => format!(
+                "{} {sha} from layer {} (realm '{}')",
+                t.version.as_deref().unwrap_or("?"),
+                from.layer,
+                from.realm
+            ),
+            (None, _, sha) => format!(
+                "{} {} NOT the pinned layer's",
+                sha.as_deref().unwrap_or("?"),
+                t.path.as_deref().unwrap_or("?")
+            ),
+        };
+        out.push_str(&format!("  {} {line}\n", t.tool));
+    }
+    out
+}
+
+/// `varve compare-toolchains` (REQ-PINCHECK-001).
+fn compare_toolchains(
+    files: &[PathBuf],
+    demand: &varve_core::toolchain::Demand<'_>,
+    exceptions: Option<&std::path::Path>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let answer = compare_records(files, demand, exceptions, json);
+    // Said whatever the answer is, and also when there is none: nobody may
+    // take "identical" for more than it is.
+    let line = varve_core::toolchain::not_checked_line();
+    if json {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+    answer
+}
+
+fn compare_records(
+    files: &[PathBuf],
+    demand: &varve_core::toolchain::Demand<'_>,
+    exceptions: Option<&std::path::Path>,
+    json: bool,
+) -> anyhow::Result<()> {
+    use varve_core::toolchain;
+    let read = |p: &std::path::Path| {
+        std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))
+    };
+    let mut records = Vec::new();
+    for file in files {
+        let record =
+            toolchain::Record::parse(&read(file)?).with_context(|| file.display().to_string())?;
+        records.push(record);
+    }
+    let exceptions = match exceptions {
+        Some(file) => {
+            let text = String::from_utf8(read(file)?).context("the exceptions are not UTF-8")?;
+            toolchain::parse_exceptions(&text).with_context(|| file.display().to_string())?
+        }
+        None => Vec::new(),
+    };
+    let result = toolchain::compare(&records, demand, &exceptions);
+    if json {
+        let report = serde_json::json!({
+            "command": "compare-toolchains",
+            "identical": result.is_identical(),
+            "passes": result.passes(),
+            "not_checked": toolchain::NOT_CHECKED,
+            "projects": demand.projects,
+            "tools": demand.tools,
+            "result": result,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).expect("report serialises")
+        );
+    } else {
+        for r in &records {
+            print!("{}", describe_record(r));
+        }
+        for e in &result.excused {
+            println!(
+                "accepted until {}: {}\n  because: {}",
+                e.expires,
+                finding_line(&e.finding),
+                e.reason
+            );
+        }
+        for idle in &result.idle_exceptions {
+            println!("note: the exception for {idle}");
+        }
+    }
+    if !result.passes() {
+        bail!(
+            "these projects do not build with identical tools:\n  {}",
+            result
+                .findings
+                .iter()
+                .map(finding_line)
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        );
+    }
+    if !json {
+        let compared = format!(
+            "{} project(s), {} tool(s)",
+            demand.projects.len(),
+            demand.tools.len()
+        );
+        match result.excused.len() {
+            0 => println!("identical: {compared}"),
+            n => println!("identical except for {n} accepted difference(s): {compared}"),
+        }
+    }
+    Ok(())
+}
+
+fn finding_line(f: &varve_core::toolchain::Finding) -> String {
+    if f.tool == varve_core::toolchain::WHOLE {
+        format!("{}: {}", f.project, f.what)
+    } else {
+        format!("{}: {}: {}", f.project, f.tool, f.what)
+    }
 }
 
 fn which(store: &Store, tool: &str) -> anyhow::Result<()> {

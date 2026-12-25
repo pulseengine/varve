@@ -2,6 +2,18 @@
 
 ## Unreleased (v0.49.0)
 
+### Added
+
+- **Do several projects build with identical tools?** `varve
+  record-toolchain` writes down, inside a build, which binary each tool really
+  is, and `varve compare-toolchains` compares those records (REQ-PINCHECK-001).
+  It fails for a tool downloaded beside the layer, for one taken from PATH and
+  for anything that could not be determined. A difference can be accepted with
+  a reason and an expiry date.
+
+  **It covers only whether the tools are identical.** It does NOT check whether
+  a layer was withdrawn or has known problems, and every run says so.
+
 ### Internal
 
 - The five required fuzz checks share one build (REQ-FUZZBUILD-001). Each

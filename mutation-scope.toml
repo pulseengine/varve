@@ -51,6 +51,7 @@
 "crates/varve-core/src/source.rs" = "the source trait contract; trust-relevant"
 "crates/varve-core/src/kind.rs" = "payload kinds; trust-relevant"
 "crates/varve-core/src/shadow.rs" = "PATH shadowing detection"
+"crates/varve-core/src/toolchain.rs" = "the pin check's decisions, all pure; joins a shard with the next change to ci.yml"
 "crates/varve-core/src/lockpin.rs" = "Cargo lockfile comparison"
 "crates/varve-core/src/discover.rs" = "pin discovery walk"
 "crates/varve-core/src/archive.rs" = "export adapter"

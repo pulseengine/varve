@@ -215,6 +215,10 @@ pub fn render_topic() -> String {
          ```sh\n\
          varve exit-codes --json\n\
          ```\n\n\
+         ## What exit 0 of `compare-toolchains` leaves open\n\n\
+         It says that the projects use identical tools, apart from differences somebody \
+         accepted. It does NOT check whether a layer was withdrawn or has known problems, and \
+         every run says so.\n\n\
          ## What is NOT an exit code\n\n\
          `varve docs --grep` exits 4 when nothing matches, so a documentation check can gate; it \
          is not an error, and nothing is written to stderr. Likewise `varve status` exiting 3 \

@@ -5762,3 +5762,63 @@ artifacts:
       created-by: ai
       model: claude-opus-5-5
       timestamp: 2026-12-18T00:00:00Z
+
+  - id: REQ-PINCHECK-001
+    type: requirement
+    title: "Whether several projects build with one toolchain is decided from the binaries they use"
+    status: implemented
+    release: v0.49.0
+    description: >
+      jess, relay and gale each pin a layer and each reach loom, meld and
+      synth in further ways: a workflow that downloads a release, cargo
+      install, a variable naming a file, a copy on PATH, a Bazel module with
+      its own pin. No check compared them. varve record-toolchain shall write
+      down, inside a build, which file each named tool is, its SHA-256, and
+      the verified layer that signed exactly those bytes for that tool, and
+      the build-file lines that fetch such a tool from elsewhere. varve
+      compare-toolchains shall succeed only when every project the caller
+      names has a recent record and every tool the caller names is, in each
+      record, a layer's binary and the same one. It shall fail for the same
+      layer with a tool downloaded directly, for a tool taken from PATH
+      instead of the layer, and for anything that could not be determined.
+      A finding is accepted only through an exception that names project,
+      tool, kind of finding, reason and last day; an expired one does not
+      count, and anything undetermined cannot be accepted. The answer is
+      "identical" and nothing broader, and "identical except for" a number
+      where a difference was accepted. Neither command looks at whether a
+      layer was withdrawn or has known problems. Every run of either shall say
+      that this was NOT checked, whatever its answer, also when it ends with
+      an error of its own: in the text, in the JSON, in the record, and in
+      the documentation of the exit codes.
+    tags: [pin, ci]
+    fields:
+      priority: must
+      category: functional
+    links:
+      - type: traces-to
+        target: REQ-SHADOW-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T00:00:00Z
+
+  - id: FEAT-RELEASE-GOAL-V0-49-0
+    type: feature
+    title: "jess, relay and gale build with identical tools, and a check shows it"
+    status: approved
+    release: v0.49.0
+    description: >
+      The goal of v0.49.0. It is reached when varve compare-toolchains exits 0
+      on records written by the builds of jess, relay and gale for loom, meld
+      and synth. varve delivers the check. The other half is theirs: each of
+      the three records its toolchain in the jobs that use it, and none
+      fetches loom, meld or synth beside the layer. This stays unverified
+      until all three have, also when v0.49.0 ships before that.
+    tags: [release-goal]
+    links:
+      - type: traces-to
+        target: REQ-PINCHECK-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-22T00:00:00Z
