@@ -5804,11 +5804,11 @@ artifacts:
       counter shall be an entry of its own, named by line and counter, and no
       entry is ever overwritten or removed; a line's mark is the highest one.
       (2) The file of earlier versions is still read, the higher number
-      counts, every mark it holds becomes an entry at the next install, and it
-      is kept up to date for an earlier varve that uses the root, by a rename
-      after it was read again. A limit remains: while an earlier varve runs at
-      the same time as this one, a mark the earlier one accepts can be lost,
-      because it knows no way of taking turns. (3) An install that is
+      counts, and every mark it holds becomes an entry at the next install. It
+      is still written, by a rename after it was read again, but it is not
+      complete: it can lack a mark that only an entry holds, and an earlier
+      varve does not read entries. An earlier varve shall therefore not be used
+      on a root this one has installed in; the documentation says so. (3) An install that is
       stopped at any moment leaves state the next one can read. (4) State that
       cannot be read stays an error, never a first contact, and the message
       names the file, the reason and the command that leads out.

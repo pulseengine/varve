@@ -44,10 +44,11 @@ Three things follow, all observed:
   what stops an attacker from clearing the way for a stale layer by deleting one.
   Each counter the machine accepted is an empty file there, named
   `<line>-<counter>`. The highest one is the mark. `state/high-water-marks.json`
-  is the file of versions before v0.49.0. It is still read and kept up to date,
-  and where the two differ the higher number counts. Do not run a varve before
-  v0.49.0 and a newer one at the same time on one folder: the older one writes
-  back the whole file as it read it, and a mark it had just accepted can be lost.
+  is the file of versions before v0.49.0. It is still read and written, and where
+  the two differ the higher number counts. Once v0.49.0 or later has installed in
+  a folder, don't use an older varve there again: it doesn't read the folder of
+  entries, so it can accept a layer that was refused, and it writes back the whole
+  file as it read it.
 - **The damaged layer stays executable.** `verify` reports the tampered payload
   (`does not match its signed digest … its bytes were altered`, exit 1), but
   `varve run -- <tool>` runs it and `varve which <tool>` prints its path and

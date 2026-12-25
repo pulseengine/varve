@@ -160,6 +160,7 @@ artifacts:
         - run: cargo test -p varve-core an_install_overtaken_by_a_newer_layer_of_its_line_is_refused
         - run: cargo test -p varve-core a_digest_pin_overtaken_by_a_newer_layer_is_asked_for_its_consent_then
         - run: cargo test -p varve --test override install_refuses_whatever_verify_would_refuse_in_one_toolchain
+        - run: cargo test -p varve --test override install_says_when_an_override_of_its_own_put_the_pinned_layer_below_the_mark
     links:
       - type: verifies
         target: REQ-INSTALLVERIFY-001

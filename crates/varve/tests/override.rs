@@ -983,6 +983,48 @@ fn one_install_with_an_include_and_an_override_records_every_line() {
 
 // rivet: verifies REQ-INSTALLVERIFY-001
 #[test]
+fn install_says_when_an_override_of_its_own_put_the_pinned_layer_below_the_mark() {
+    // The override is the newer layer, so the pinned one is below the mark only
+    // once both are installed. Every install must say so, the first as well.
+    let w = world();
+    let put = |layer: &str, counter| {
+        put_layer_counted(
+            &w.registry,
+            &w.sk,
+            layer,
+            counter,
+            "qualified",
+            &[("synth", script(&format!("synth-{layer}")), "")],
+            &[],
+            &[],
+        )
+        .0
+    };
+    let (older, newer) = (put("2026.11.1", 4), put("2026.11.5", 9));
+    std::fs::write(
+        w.project.join("varve.toml"),
+        format!(
+            "manifest-version = 1\n[toolchain]\nrealm = \"acme\"\nchannel = \"qualified\"\n\
+             layer = \"2026.11.1\"\ndigest = \"{older}\"\n[toolchain.override.synth]\n\
+             layer = \"2026.11.5\"\ndigest = \"{newer}\"\n"
+        ),
+    )
+    .unwrap();
+    let env = status_ready(&w);
+    varve(&w)
+        .args(["status", "--from-file"])
+        .arg(&env)
+        .assert()
+        .success();
+    for nth in ["first", "second"] {
+        let out = stdout(&varve(&w).arg("install").assert().success());
+        assert!(out.contains("installed layer 2026.11.1"), "{nth}: {out}");
+        assert_eq!(out.matches("anti-rollback mark").count(), 1, "{nth}: {out}");
+    }
+}
+
+// rivet: verifies REQ-INSTALLVERIFY-001
+#[test]
 fn install_refuses_whatever_verify_would_refuse_in_one_toolchain() {
     // Three layers of ONE line in one install, all new to the machine. The
     // newer one arrives before or after the older one, which is the pin's

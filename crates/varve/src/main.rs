@@ -6755,15 +6755,17 @@ fn install(
         .iter()
         .map(|o| Ok((o.tool.as_str(), installed(&o.digest)?)))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    refuse_below_marks(&ctx, store, &pinned, &overriding)?;
+    let below = refuse_below_marks(&ctx, store, &pinned, &overriding)?;
     println!(
         "installed layer {} (counter {}) {}",
         outcome.layer, outcome.counter, outcome.digest
     );
     // REQ-ROLLBACK-002: going past the machine's mark is a decision, and a
     // decision that is not said out loud is indistinguishable from a bug.
-    if let Some(consent) = &outcome.digest_consent {
-        println!("{}", consent.note());
+    // `below` is the same decision when this install's own override moved the
+    // mark after the pinned layer was laid down.
+    if let Some(note) = outcome.digest_consent.as_ref().map(|c| c.note()).or(below) {
+        println!("{note}");
     }
     if composed_count > 0 {
         println!(
