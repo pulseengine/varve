@@ -149,6 +149,51 @@ artifacts:
       - type: verifies
         target: REQ-ROLLBACK-001
 
+  - id: VER-INSTALLVERIFY-001
+    type: verification
+    title: Installs overtaken by a newer layer of their line, from outside and from within
+    status: implemented
+    release: v0.49.0
+    fields:
+      method: automated-test
+      steps:
+        - run: cargo test -p varve-core an_install_overtaken_by_a_newer_layer_of_its_line_is_refused
+        - run: cargo test -p varve-core a_digest_pin_overtaken_by_a_newer_layer_is_asked_for_its_consent_then
+        - run: cargo test -p varve --test override install_refuses_whatever_verify_would_refuse_in_one_toolchain
+        - run: cargo test -p varve --test override install_says_when_an_override_of_its_own_put_the_pinned_layer_below_the_mark
+    links:
+      - type: verifies
+        target: REQ-INSTALLVERIFY-001
+
+  - id: VER-MARKSAPART-001
+    type: verification
+    title: Marks written side by side, beside the file of earlier versions
+    status: implemented
+    release: v0.49.0
+    fields:
+      method: automated-test
+      steps:
+        - run: cargo test -p varve-core an_install_that_started_earlier_keeps_the_marks_others_wrote_meanwhile
+        - run: cargo test -p varve-core a_mark_holds_when_the_older_file_lost_it_or_is_gone
+        - run: cargo test -p varve-core the_older_file_is_replaced_whole_and_never_written_in_place
+        - run: cargo test -p varve --test override one_install_with_an_include_and_an_override_records_every_line
+        - run: cargo test -p varve-core names_that_are_no_marks_are_ignored_and_an_unreadable_folder_is_an_error
+        - run: cargo test -p varve-core corrupt_state_is_an_error_not_a_reset
+        - run: cargo test -p varve --test cli a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was
+        - run: cargo test -p varve-core every_mark_of_the_older_file_becomes_an_entry_at_the_next_install
+        - run: cargo test -p varve-core what_an_older_version_writes_at_the_last_moment_is_kept
+        - run: cargo test -p varve-core an_older_file_that_is_still_being_written_is_waited_for
+        - run: cargo test -p varve-core an_install_that_ends_at_any_step_loses_no_mark
+        - run: cargo test -p varve-core what_an_older_version_left_half_written_at_the_last_moment_is_kept_and_named
+        - run: cargo test -p varve-core an_entry_an_ended_install_left_is_flushed_by_the_next
+        - run: cargo test -p varve-core only_a_file_system_that_cannot_flush_a_folder_is_excused
+        - run: cargo test -p varve-core the_older_file_gets_back_a_mark_it_lost
+        - run: cargo test -p varve-core an_entry_that_exists_is_not_opened_for_writing
+        - run: cargo test -p varve --test cli a_damaged_older_file_of_marks_is_refused_and_the_way_out_it_names_works
+    links:
+      - type: verifies
+        target: REQ-MARKSAPART-001
+
   - id: VER-PATCH-001
     type: verification
     title: Three-part layer grammar with corrective guidance

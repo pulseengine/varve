@@ -1894,6 +1894,76 @@ fn a_digest_pinned_older_layer_installs_says_why_and_leaves_the_mark_alone() {
         .stdout(predicate::str::contains("verified").and(predicate::str::contains("by digest")));
 }
 
+// rivet: verifies REQ-MARKSAPART-001
+#[cfg(unix)]
+#[test]
+fn a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was() {
+    let c = consent_scenario(None);
+    // As an older version could leave it: without this line, and longer than
+    // the limit below, so that writing it breaks off in the middle.
+    let marks = std::collections::BTreeMap::from([("x".repeat(200_000), 1u64)]);
+    let state = c.fx.root.join("state");
+    let file = state.join("high-water-marks.json");
+    std::fs::write(&file, serde_json::to_vec(&marks).unwrap()).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 100; exec \"$0\" install --from \"$1\"",
+        ])
+        .arg(assert_cmd::cargo::cargo_bin("varve"))
+        .arg(&c.newer_layout)
+        .current_dir(&c.fx.project)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", c.fx.root.join("none"))
+        .env("XDG_CONFIG_HOME", c.fx.root.join("none"))
+        .env("VARVE_ROOT", &c.fx.root)
+        .env("VARVE_TRUST_ROOT", &c.pubf)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("high-water-marks.json"), "{said}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(c.mark(), Some(5));
+    let left: Vec<_> = std::fs::read_dir(&state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".json."))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+// rivet: verifies REQ-MARKSAPART-001
+#[cfg(unix)]
+#[test]
+fn a_damaged_older_file_of_marks_is_refused_and_the_way_out_it_names_works() {
+    let c = consent_scenario(None);
+    c.install(&c.newer_layout).success();
+    let file = c.fx.root.join("state/high-water-marks.json");
+    std::fs::write(&file, r#"{"2026.08": 5, "2026.0"#).unwrap();
+    let refused = c.install(&c.newer_layout).failure().code(1);
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+    assert!(said.contains(&file.display().to_string()), "{said}");
+    assert!(
+        said.contains("a mark that is recorded nowhere else"),
+        "{said}"
+    );
+    // The command is run exactly as it is printed.
+    let command = said.split('`').nth(1).expect("the message names a command");
+    let ran = std::process::Command::new("/bin/sh")
+        .args(["-c", command])
+        .status()
+        .unwrap();
+    assert!(ran.success(), "{command}");
+    c.install(&c.newer_layout).success();
+    // The line kept its mark: the entries were not in the damaged file.
+    c.pin_by_name("2026.08.0");
+    c.install(&c.older_layout)
+        .failure()
+        .stderr(predicate::str::contains("high-water mark is 5"));
+}
+
 // rivet: verifies REQ-ROLLBACK-002, REQ-ROLLBACK-001
 #[test]
 fn resolution_by_name_is_refused_as_before_even_when_the_line_supports_it() {

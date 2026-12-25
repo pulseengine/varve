@@ -5903,6 +5903,63 @@ artifacts:
     links:
       - type: traces-to
         target: REQ-KP-001
+
+  - id: REQ-INSTALLVERIFY-001
+    type: requirement
+    title: "install accepts nothing that verify refuses as below the mark"
+    status: implemented
+    release: v0.49.0
+    description: >
+      An install compared a layer with its line's high-water mark once, before
+      fetching. A newer layer of the line accepted after that, by another
+      install or by an included layer of the same install, was recorded, and
+      the older layer was reported as installed all the same; only verify and
+      the next install refused it. Clauses: (1) a layer shall be compared again
+      before it is laid down and after its own mark is recorded, with the marks
+      on disk at that time. (2) Before install reports success it shall ask the
+      question verify asks, of the pinned layer and of every override, by the
+      same code. (3) A pin's digest is consent to go below the mark on the
+      same terms whenever the mark is compared; an override's digest is none.
+    tags: [security]
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: traces-to
+        target: REQ-ROLLBACK-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T00:00:00Z
+
+  - id: REQ-MARKSAPART-001
+    type: requirement
+    title: "Two installs at once keep each other's high-water marks"
+    status: implemented
+    release: v0.49.0
+    description: >
+      The high-water marks of all lines were one file that an install read at
+      its start and wrote back whole at its end. One install with an included
+      layer and an override did the same to itself, because each kept its own
+      copy. Clauses: (1) each accepted
+      counter shall be an entry of its own, named by line and counter, and no
+      entry is ever overwritten or removed; a line's mark is the highest one.
+      (2) The file of earlier versions is still read, the higher number
+      counts, and every mark it holds becomes an entry at the next install. It
+      is still written, by a rename after it was read again, but it is not
+      complete: it can lack a mark that only an entry holds, and an earlier
+      varve does not read entries. An earlier varve shall therefore not be used
+      on a root this one has installed in; the documentation says so. (3) An install that is
+      stopped at any moment leaves state the next one can read. (4) State that
+      cannot be read stays an error, never a first contact, and the message
+      names the file, the reason and the command that leads out.
+    tags: [security]
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: traces-to
+        target: REQ-ROLLBACK-001
     provenance:
       created-by: ai
       model: claude-opus-5-6
