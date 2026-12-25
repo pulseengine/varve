@@ -1828,11 +1828,19 @@ fn status(
                 Ok(st) => outln!(
                     out,
                     "  {}",
-                    varve_core::support::advisory(&pin.layer.to_string(), until, st)
+                    varve_core::support::advisory(
+                        &pin.layer.to_string(),
+                        &varve_core::one_line(until),
+                        st
+                    )
                 ),
                 // A window that will not parse is a defect in what was signed,
                 // and saying so beats printing it as though it meant something.
-                Err(e) => outln!(out, "  support window unusable: {e}"),
+                Err(e) => outln!(
+                    out,
+                    "  support window unusable: {}",
+                    varve_core::one_line(&e.to_string())
+                ),
             },
             None => outln!(out, "  no stated support window"),
         }

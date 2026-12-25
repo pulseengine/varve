@@ -221,6 +221,22 @@ fn a_notice_cannot_drive_the_terminal_or_forge_a_line() {
 
 // rivet: verifies REQ-KPSHOW-001
 #[test]
+fn a_support_window_cannot_drive_the_terminal_or_forge_a_line() {
+    // `sign-status` reads only the date before the `T`; the rest is anything.
+    let w = World::new();
+    let mut d = doc(vec![]);
+    d["support-until"] = json!("2099-01-01T\u{1b}[2J\r\n  forged\u{202e}");
+    w.install(&d);
+    let s = text(&w.varve().arg("status").output().unwrap().stdout);
+    assert!(s.contains("forged"), "{s:?}");
+    for c in ['\u{1b}', '\r', '\u{202e}'] {
+        assert!(!s.contains(c), "{c:?} in {s:?}");
+    }
+    assert!(!s.contains("\n  forged"), "{s:?}");
+}
+
+// rivet: verifies REQ-KPSHOW-001
+#[test]
 fn even_a_critical_problem_does_not_change_the_exit_code() {
     let w = World::new();
     w.install(&doc(vec![problem(HIGH, "critical", "2026.07.0")]));
