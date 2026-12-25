@@ -53,7 +53,8 @@
   STALE layer: … presents counter … while the … line's high-water mark is …`, a
   repeated one `rollback refused: layer presents counter … but the … line's
   high-water mark is …`. Pin the newer layer, or name the pinned one by digest;
-  that is accepted if the line's signed status supports it. (b) An override is
+  that is accepted if the line's signed status supports it; that status can be
+  out of date. (b) An override is
   older than an included layer of the same line. The message starts with
   `override <tool>: layer …`. A digest does not help; move the override to a newer
   layer.
