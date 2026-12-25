@@ -413,6 +413,21 @@ artifacts:
       - type: verifies
         target: REQ-MUTATE-001
 
+  - id: VER-MUTATE-004
+    type: verification
+    title: The mutation gate on every event, result and detector verdict
+    status: implemented
+    release: v0.49.0
+    fields:
+      method: automated-test
+      steps:
+        - run: cargo test -p varve-producer --test mutants_gate
+        - run: cargo test -p varve-producer --test release_round
+        - run: cargo test -p varve-producer --test pr_gates_cannot_be_switched_off
+    links:
+      - type: verifies
+        target: REQ-MUTATE-004
+
   - id: VER-TRACEGATE-001
     type: verification
     title: A verified requirement is connected to its evidence, and the gate can fail

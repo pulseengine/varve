@@ -4293,6 +4293,38 @@ artifacts:
     description: "MEASURED 2026-09-07, immediately after living it. When the pulseengine rolling root rotated in v0.32.1, a consumer who took the new varve-realms.toml without moving their pin got exactly this, and nothing else: `manifest signature verification failed: ... No valid signatures`. Their previously-installed layers simultaneously stopped appearing under a realm name in `varve list`, because the store partitions by root fingerprint and the old partition's fingerprint is no longer defined by any realm in their file — so it lists under a bare hex string. Two symptoms, neither naming the cause, and the cause is not something a consumer can deduce: nothing distinguishes 'signed by a root this realm retired last week' from 'signed by a stranger'. . varve already HAS the information to tell them apart and does not use it. That is the gap. . NOT a rotation mechanism, and this requirement must not be read as one. `varve docs threat-model` states 'No key rotation, no key roles or thresholds, no revocation channel. One root per realm', and `concept-root-ceremony` elaborates: 'Nothing signs -- this new root replaces the old one -- and no consumer would check such a statement if you produced it.' Both remain TRUE after this requirement and must keep being stated. A succession statement signed by the retiring root is the real mechanism, and it was considered and rejected for now on evidence: it requires still holding the old key, and the entire reason the v0.32.1 rotation happened is that the old key was a write-only CI secret nobody could read. A mechanism that only works for the rotations you planned would not have helped the one that actually occurred. . The lesson that IS worth carrying: the last useful act of a retiring root is to sign a statement that it is retiring, and you can only do it while you still hold the key. . Clauses: (1) A realm may declare roots it has RETIRED, each with the key, the date it was retired, and optionally the last layer it signed. (2) A retired root shall NEVER verify anything. It changes the MESSAGE, never the VERDICT — a layer signed by a retired root is rejected exactly as it is today, and a test shall hold that line, because a diagnostic that quietly widens what is accepted is far worse than the confusing error it replaced. (3) Where a signature fails and the bytes DO verify against a declared retired root, varve shall say so: which root, when it was retired, what supersedes it, and that the fix is to move the pin. (4) Declaring the realm's CURRENT root as retired shall be refused at parse, not tolerated — it is a footgun with no legitimate use, and the realm file is the one place a rotation is written down twice. (5) `varve list` shall name a store partition belonging to a declared retired root as such, rather than showing a bare fingerprint, since 'my tools vanished' is the symptom a consumer notices first. (6) An absent retired-roots list shall change nothing, so every existing realm file keeps working unchanged."
     release: v0.33.0
 
+  - id: REQ-MUTATE-004
+    type: requirement
+    title: A merge costs one full mutation round, and a tag still has one
+    status: implemented
+    release: v0.49.0
+    description: >
+      Main takes only pull requests that are up to date, so a merge has the
+      content the round on the pull request ran on, and the round on main
+      repeated it. Clauses: (1) the full round shall run on every pull request
+      that changes code and not again on the push to main; at most four shards
+      run at once. (2) The required check shall pass without a round in exactly
+      two cases, each named in its log: a change of documents only, on a pull
+      request or in the merge queue, and a push to main. (3) A round can be
+      started by hand on the newest commit of a branch, and is red if the
+      shards did not run. (4) Before anything of a release is built or
+      published, the content of the tagged commit shall be shown to be the
+      content one complete green round ran on, compared by tree. Other content,
+      a shard missing or not green, no pull request and no round by hand, a
+      rule of main that lets a pull request in that is not up to date, or no
+      answer from GitHub each stop the release.
+    tags: [process]
+    fields:
+      priority: must
+      category: non-functional
+    links:
+      - type: traces-to
+        target: REQ-MUTATE-001
+    provenance:
+      created-by: ai
+      model: claude-opus-5-6
+      timestamp: 2026-12-25T00:00:00Z
+
   - id: REQ-MUTATE-003
     type: requirement
     title: What the mutation gate covers is decided by a check, not by a hand-kept list

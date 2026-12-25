@@ -14,6 +14,8 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  # A full mutation round by hand, for a commit no pull request ran one on.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -66,8 +68,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      # An exact version: a new Rust release must not turn a required check red
+      # on a pull request that did not change the code it complains about. The
+      # job `rust-stable` below shows what the next version will say.
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
         with:
+          toolchain: "1.100.0"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: rustfmt
@@ -80,6 +86,23 @@ jobs:
         # REQ-DOCS-001: a subcommand cannot ship undocumented. The unit test
         # enforces the same invariant; this exercises the user-facing CLI gate.
         run: cargo run -q --locked -p varve -- docs check --coverage --strict
+
+  rust-stable:
+    # Not a required check, and only on pull requests, so that it cannot turn a
+    # run on main red. Red here means that the newest stable Rust finds
+    # something: repair it, then raise the version in every workflow.
+    name: clippy on the newest stable Rust (advisory)
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   fish:
     # REQ-ENVQUOTE-001 clause 2: the `varve env` round trip is SHOWN by running
@@ -95,7 +118,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
+        with:
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: install fish
         run: sudo apt-get update -q && sudo apt-get install -y -q fish && fish --version
@@ -260,7 +285,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
+        with:
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Install cargo-llvm-cov
         run: cargo install --locked cargo-llvm-cov
@@ -390,7 +417,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
+        with:
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: corrosion
@@ -439,7 +468,10 @@ jobs:
     # optional the next time the file list changes.
     name: cargo mutants (${{ matrix.shard }})
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # Not on a push to main: main only takes pull requests that are up to date,
+    # so what lands is the content the round on the pull request already ran on.
+    # A round on any other commit is started by hand (docs/releasing.md).
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.changes.outputs.code != 'false' }}
     # MEASURED, then reverted. These five shards moved to the pool with the
     # rest of the gates and it made them worse, because they are the one job
     # shape a shared host cannot absorb: 21-39 minutes each, five wide, and
@@ -470,6 +502,8 @@ jobs:
     # cancelled at exactly 60:00 on this job's first run against the pool.
     timeout-minutes: 90
     strategy:
+      # At most 4 shards at once, so that other jobs get a turn.
+      max-parallel: 4
       fail-fast: false
       matrix:
         include:
@@ -756,7 +790,9 @@ jobs:
               -f crates/varve-producer/src/immutable.rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
+        with:
+          toolchain: "1.100.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: mutants-${{ matrix.shard }}
@@ -851,17 +887,26 @@ jobs:
     steps:
       - name: Every shard must have passed
         env:
+          EVENT: ${{ github.event_name }}
           RESULT: ${{ needs.mutants.result }}
           CODE: ${{ needs.changes.outputs.code }}
         run: |
           set -euo pipefail
-          echo "shard result: $RESULT; detector code=$CODE"
-          # The one sanctioned skip: the detector ran and classified the change
-          # as docs-only (code=false, never empty), so the shards were skipped
-          # by their `if:`. A failed detector leaves CODE empty and the shards
+          echo "event: $EVENT; shard result: $RESULT; detector code=$CODE"
+          # Two skips are meant, and no other. A round started by hand is
+          # evidence for a tag, so it is never one of them. The first: on a
+          # pull request or in the merge queue, the detector ran and
+          # classified the change as docs-only (code=false, never empty), so
+          # the shards were skipped by their `if:`. A failed detector leaves CODE empty and the shards
           # run, so this cannot turn a failure into a pass.
-          if [ "$RESULT" = "skipped" ] && [ "$CODE" = "false" ]; then
+          if [ "$RESULT" = "skipped" ] && [ "$CODE" = "false" ] &&
+            { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; }; then
             echo "docs-only change: no mutable source, shards skipped"
+            exit 0
+          fi
+          # The second: a push to main.
+          if [ "$RESULT" = "skipped" ] && [ "$EVENT" = "push" ]; then
+            echo "not repeated on main; the full round ran on the pull request"
             exit 0
           fi
           # `success` only. A skipped or cancelled matrix is NOT a pass — a
@@ -880,7 +925,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # version pinned below
+        with:
+          toolchain: "1.100.0"
       - name: Install ordeal (the solver varve itself distributes)
         # 0.22.1, not 0.14.0: GHSA-xfxf-qxr3-435x (HIGH) affects every release
         # from 0.2.0 to 0.22.0. Shifts and rotations at NON-power-of-two bit
