@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased (v0.49.0)
+## v0.49.0
+
+*varve no longer forgets the highest layer it has accepted when installs overlap.
+A new check says whether several projects build with identical tools, and
+`varve status` says what each known problem is.*
 
 ### Added
 

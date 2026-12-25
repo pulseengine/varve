@@ -152,7 +152,7 @@ artifacts:
   - id: VER-INSTALLVERIFY-001
     type: verification
     title: Installs overtaken by a newer layer of their line, from outside and from within
-    status: implemented
+    status: verified
     release: v0.49.0
     fields:
       method: automated-test
@@ -168,7 +168,7 @@ artifacts:
   - id: VER-MARKSAPART-001
     type: verification
     title: Marks written side by side, beside the file of earlier versions
-    status: implemented
+    status: verified
     release: v0.49.0
     fields:
       method: automated-test
@@ -461,7 +461,7 @@ artifacts:
   - id: VER-MUTATE-004
     type: verification
     title: The mutation gate on every event, result and detector verdict
-    status: implemented
+    status: verified
     release: v0.49.0
     fields:
       method: automated-test
@@ -3899,7 +3899,7 @@ artifacts:
   - id: VER-PINCHECK-001
     type: verification
     title: "The pin check fails for a direct download, a tool from PATH and anything undetermined, and says what it did not check"
-    status: implemented
+    status: verified
     release: v0.49.0
     fields:
       method: test
@@ -3917,7 +3917,7 @@ artifacts:
   - id: VER-KPSHOW-001
     type: verification
     title: "Known problems are shown in words by varve status"
-    status: implemented
+    status: verified
     release: v0.49.0
     fields:
       method: automated-test
