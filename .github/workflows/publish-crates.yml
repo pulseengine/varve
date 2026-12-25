@@ -38,6 +38,7 @@ jobs:
     # that exact name@version is already on crates.io.
     if: github.repository == 'pulseengine/varve' && vars.CRATES_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       id-token: write   # required for trusted publishing
       contents: read

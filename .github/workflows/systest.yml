@@ -303,7 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           VARVE_SDK_SHAR="$(ls "$RUNNER_TEMP"/zephyr-sdk-x86_64-hosttools-standalone-*.sh)" \
-            cargo test -p varve-core --test sdk_relocation_runs -- --ignored --test-threads=1
+            cargo test --locked -p varve-core --test sdk_relocation_runs -- --ignored --test-threads=1
 
   line-index:
     name: a published signed line index, read and acted on (REQ-LAYERDIFF-001 clause 1)
@@ -340,6 +340,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A maintainer followed the documented install and ended up running a

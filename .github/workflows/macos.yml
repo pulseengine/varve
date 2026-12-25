@@ -33,17 +33,18 @@ jobs:
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --locked --no-fail-fast
       - name: docs coverage (every subcommand documented)
-        run: cargo run -q -p varve -- docs check --coverage --strict
+        run: cargo run --locked -q -p varve -- docs check --coverage --strict
 
   report:
     name: report a hosted macOS gap
     needs: [rust]
     if: ${{ always() && needs.rust.result != 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read

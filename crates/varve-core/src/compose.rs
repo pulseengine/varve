@@ -497,6 +497,296 @@ fn fix_for(
     }
 }
 
+/// One layer of a composition, with the store holding it and the realm whose
+/// root vouched for it.
+#[derive(Debug, Clone)]
+pub struct ComposedLayer {
+    pub store: crate::store::Store,
+    pub entry: crate::store::InstalledLayer,
+    pub realm: String,
+}
+
+/// The first layer of a walked composition that was installed for another
+/// platform than `host`, with the platform its record names.
+///
+/// For callers that RUN the composition's tools. `walk_installed` verifies
+/// each layer for its own record, which is right for verification and wrong
+/// as a licence to execute: a rewritten record makes a layer verify against
+/// another platform's signed builds (review of varve#419). A layer with no
+/// record is taken as this host's, as every layer was before records.
+pub fn installed_elsewhere<'a>(
+    layers: &'a [ComposedLayer],
+    host: &str,
+) -> Option<(&'a ComposedLayer, &'a str)> {
+    layers.iter().find_map(|l| {
+        l.entry
+            .platform
+            .as_deref()
+            .filter(|p| *p != host)
+            .map(|p| (l, p))
+    })
+}
+
+/// One payload of a composition, re-checked against its signed digest.
+#[derive(Debug, Clone)]
+pub struct VerifiedPayload {
+    pub name: String,
+    pub version: String,
+    /// The SIGNED digest, `sha256:<hex>`, re-checked against these bytes.
+    pub digest: String,
+    pub bytes: Vec<u8>,
+    /// The entry's signed annotations, so an adapter reads the producer's
+    /// declarations rather than guessing them.
+    pub annotations: std::collections::BTreeMap<String, String>,
+    /// The realm whose root vouched for the layer this came from, and that
+    /// layer's id. Carried because in a composition "which version" is not
+    /// enough to say where a tool came from — two realms can ship one name.
+    pub realm: String,
+    pub layer: String,
+}
+
+/// Every installed layer of a composition, the pinned one first.
+///
+/// THE walk. `varve export-docs`, `export-cargo`, `export-sdk` and the rest
+/// went through a copy of this in the `varve` binary; `varve-serve` could not
+/// reach it, so it read the pinned layer's manifest alone and answered "layer
+/// … carries no documentation" for a four-layer composition whose docs were in
+/// one of the other three. One walk, in the crate both binaries depend on.
+///
+/// `trusts` maps a realm name to its trust: an included layer is verified
+/// against the trust of the realm its include NAMES, never the composing
+/// realm's, because that is the boundary realms exist to draw. A roles realm's
+/// layer is judged under its LAYER keys (REQ-KEYROLES-001) and one of a realm
+/// declaring no roles under its root. Resolving those trusts is the caller's
+/// job (`Realm::trust`) — varve-core does not read varve-realms.toml.
+///
+/// Bounded and cycle-guarded: a digest reappearing on its own path is a cycle,
+/// while a digest reachable by two paths is a DIAMOND — two layers sharing a
+/// base, the most ordinary composition there is — and is walked once.
+pub fn walk_installed(
+    store: &crate::store::Store,
+    entry: &crate::store::InstalledLayer,
+    own_verifier: &crate::verify::PinnedKeyVerifier,
+    own_realm: &str,
+    trusts: &std::collections::BTreeMap<String, crate::keyroles::RealmTrust>,
+    platform: &str,
+) -> Result<Vec<ComposedLayer>, ComposeError> {
+    let verifier_for = |name: &str| {
+        trusts
+            .get(name)
+            .map(|t| Ok(crate::verify::PinnedKeyVerifier::from_trust(t.clone())))
+    };
+    walk_with(
+        store,
+        entry,
+        own_verifier,
+        own_realm,
+        &verifier_for,
+        platform,
+    )
+}
+
+/// How a named realm's verifier is found: `None` is an unknown realm, and
+/// `Some(Err)` is trust material that does not build.
+type VerifierFor<'a> = dyn Fn(&str) -> Option<Result<crate::verify::PinnedKeyVerifier, crate::install::VerifyError>>
+    + 'a;
+
+fn walk_with(
+    store: &crate::store::Store,
+    entry: &crate::store::InstalledLayer,
+    own_verifier: &crate::verify::PinnedKeyVerifier,
+    own_realm: &str,
+    verifier_for: &VerifierFor<'_>,
+    platform: &str,
+) -> Result<Vec<ComposedLayer>, ComposeError> {
+    let mut out = vec![ComposedLayer {
+        store: store.clone(),
+        entry: entry.clone(),
+        realm: own_realm.to_string(),
+    }];
+    let mut ancestors = vec![entry.digest.clone()];
+    walk_one(
+        store,
+        entry,
+        own_verifier,
+        own_realm,
+        verifier_for,
+        platform,
+        &mut ancestors,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_one(
+    store: &crate::store::Store,
+    layer: &crate::store::InstalledLayer,
+    own_verifier: &crate::verify::PinnedKeyVerifier,
+    own_realm: &str,
+    verifier_for: &VerifierFor<'_>,
+    platform: &str,
+    ancestors: &mut Vec<String>,
+    out: &mut Vec<ComposedLayer>,
+) -> Result<(), ComposeError> {
+    if ancestors.len() > MAX_DEPTH {
+        return Err(ComposeError::TooDeep);
+    }
+    let Ok(bytes) = std::fs::read(layer.root.join("layer.json")) else {
+        return Ok(());
+    };
+    let view = view(&bytes)?;
+    for inc in &view.includes {
+        if ancestors.contains(&inc.digest) {
+            return Err(ComposeError::Cycle {
+                digest: layer.digest.clone(),
+                via: inc.digest.clone(),
+            });
+        }
+        let Some((owner, entry)) = store
+            .find_anywhere(&inc.digest)
+            .map_err(|e| ComposeError::Io(e.to_string()))?
+        else {
+            return Err(ComposeError::NotInstalled {
+                layer: layer.layer.to_string(),
+                missing: inc.layer.clone().unwrap_or_else(|| inc.digest.clone()),
+            });
+        };
+        // A layer reachable by two paths is walked once, not refused.
+        if out.iter().any(|c| c.entry.digest == entry.digest) {
+            continue;
+        }
+        // Whose root vouches for this layer? The include names a realm, and
+        // that realm's root is authoritative for it — not ours.
+        let named = match &inc.realm {
+            Some(name) => {
+                let v = verifier_for(name)
+                    .ok_or_else(|| ComposeError::UnknownRealm {
+                        layer: layer.layer.to_string(),
+                        realm: name.clone(),
+                    })?
+                    .map_err(|e| ComposeError::Io(e.to_string()))?;
+                Some((v, name.clone()))
+            }
+            None => None,
+        };
+        let (verifier, realm): (&crate::verify::PinnedKeyVerifier, &str) = match &named {
+            Some((v, name)) => (v, name.as_str()),
+            None => (own_verifier, own_realm),
+        };
+        // Each included layer is checked for the platform IT was installed for:
+        // an include already in the store is not laid down again, so a later
+        // `install --platform` leaves the root and its includes recorded for
+        // different platforms. Checking an include for the root's platform
+        // reported its untouched bytes as altered (review of varve#419). The
+        // caller's platform is the fallback for a layer with no record.
+        let own = entry.platform.as_deref().unwrap_or(platform);
+        crate::reverify::verify_installed(&owner, &entry, verifier, own).map_err(|e| {
+            ComposeError::IncludeUnverified {
+                layer: entry.layer.to_string(),
+                realm: realm.to_string(),
+                detail: e.to_string(),
+            }
+        })?;
+        out.push(ComposedLayer {
+            store: owner.clone(),
+            entry: entry.clone(),
+            realm: realm.to_string(),
+        });
+        ancestors.push(entry.digest.clone());
+        walk_one(
+            &owner,
+            &entry,
+            verifier,
+            realm,
+            verifier_for,
+            platform,
+            ancestors,
+            out,
+        )?;
+        ancestors.pop();
+    }
+    Ok(())
+}
+
+/// Every payload of one kind across a whole composition, deduplicated.
+///
+/// The bytes are re-read from the store and re-checked against the digest the
+/// signed manifest records, so a payload altered on disk after install is
+/// caught here rather than handed to an adapter.
+pub fn payloads_of(
+    layers: &[ComposedLayer],
+    want: crate::kind::PayloadKind,
+    platform: &str,
+) -> Result<Vec<VerifiedPayload>, ComposeError> {
+    let mut offered = Vec::new();
+    for l in layers {
+        let bytes = std::fs::read(l.entry.root.join("layer.json"))
+            .map_err(|e| ComposeError::Io(e.to_string()))?;
+        let manifest = crate::manifest::LayerManifest::parse(&bytes)
+            .map_err(|e| ComposeError::Unreadable(e.to_string()))?;
+        for e in &manifest.entries {
+            if e.kind()
+                .map_err(|err| ComposeError::Unreadable(err.to_string()))?
+                != want
+            {
+                continue;
+            }
+            // Only the payloads THIS host has: install platform-filters what
+            // it lays down, so walking another platform's entry would compare
+            // this machine's bytes against that entry's signed digest and
+            // report tampering for a payload built for another machine.
+            if !crate::platform::entry_matches(
+                e.annotations
+                    .get(crate::platform::ANN_PLATFORM)
+                    .map(String::as_str),
+                platform,
+            ) {
+                continue;
+            }
+            let Some(name) = e.annotations.get("eu.pulseengine.tool") else {
+                continue;
+            };
+            let Some(path) = l.store.entry_path(&l.entry, e) else {
+                continue;
+            };
+            let bytes = std::fs::read(&path).map_err(|err| ComposeError::Io(err.to_string()))?;
+            let found = crate::store::manifest_digest(&bytes);
+            if found != e.digest {
+                return Err(ComposeError::Io(format!(
+                    "payload '{name}' of layer {} does not match its signed digest {} — its                      bytes were altered after install",
+                    l.entry.layer, e.digest
+                )));
+            }
+            let version = crate::store::entry_version(e)
+                .unwrap_or_default()
+                .to_string();
+            offered.push((
+                PayloadOrigin {
+                    name: name.clone(),
+                    version: version.clone(),
+                    digest: e.digest.clone(),
+                    realm: l.realm.clone(),
+                    layer: l.entry.layer.to_string(),
+                },
+                VerifiedPayload {
+                    name: name.clone(),
+                    version,
+                    digest: e.digest.clone(),
+                    bytes,
+                    annotations: e.annotations.clone(),
+                    realm: l.realm.clone(),
+                    layer: l.entry.layer.to_string(),
+                },
+            ));
+        }
+    }
+    Ok(union_payloads(offered)?
+        .into_iter()
+        .map(|(_, p)| p)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1006,294 +1296,4 @@ mod tests {
         assert_eq!(layers.len(), 1);
         assert_eq!(unchosen(&layers).unwrap().len(), 2);
     }
-}
-
-/// One layer of a composition, with the store holding it and the realm whose
-/// root vouched for it.
-#[derive(Debug, Clone)]
-pub struct ComposedLayer {
-    pub store: crate::store::Store,
-    pub entry: crate::store::InstalledLayer,
-    pub realm: String,
-}
-
-/// The first layer of a walked composition that was installed for another
-/// platform than `host`, with the platform its record names.
-///
-/// For callers that RUN the composition's tools. `walk_installed` verifies
-/// each layer for its own record, which is right for verification and wrong
-/// as a licence to execute: a rewritten record makes a layer verify against
-/// another platform's signed builds (review of varve#419). A layer with no
-/// record is taken as this host's, as every layer was before records.
-pub fn installed_elsewhere<'a>(
-    layers: &'a [ComposedLayer],
-    host: &str,
-) -> Option<(&'a ComposedLayer, &'a str)> {
-    layers.iter().find_map(|l| {
-        l.entry
-            .platform
-            .as_deref()
-            .filter(|p| *p != host)
-            .map(|p| (l, p))
-    })
-}
-
-/// One payload of a composition, re-checked against its signed digest.
-#[derive(Debug, Clone)]
-pub struct VerifiedPayload {
-    pub name: String,
-    pub version: String,
-    /// The SIGNED digest, `sha256:<hex>`, re-checked against these bytes.
-    pub digest: String,
-    pub bytes: Vec<u8>,
-    /// The entry's signed annotations, so an adapter reads the producer's
-    /// declarations rather than guessing them.
-    pub annotations: std::collections::BTreeMap<String, String>,
-    /// The realm whose root vouched for the layer this came from, and that
-    /// layer's id. Carried because in a composition "which version" is not
-    /// enough to say where a tool came from — two realms can ship one name.
-    pub realm: String,
-    pub layer: String,
-}
-
-/// Every installed layer of a composition, the pinned one first.
-///
-/// THE walk. `varve export-docs`, `export-cargo`, `export-sdk` and the rest
-/// went through a copy of this in the `varve` binary; `varve-serve` could not
-/// reach it, so it read the pinned layer's manifest alone and answered "layer
-/// … carries no documentation" for a four-layer composition whose docs were in
-/// one of the other three. One walk, in the crate both binaries depend on.
-///
-/// `trusts` maps a realm name to its trust: an included layer is verified
-/// against the trust of the realm its include NAMES, never the composing
-/// realm's, because that is the boundary realms exist to draw. A roles realm's
-/// layer is judged under its LAYER keys (REQ-KEYROLES-001) and one of a realm
-/// declaring no roles under its root. Resolving those trusts is the caller's
-/// job (`Realm::trust`) — varve-core does not read varve-realms.toml.
-///
-/// Bounded and cycle-guarded: a digest reappearing on its own path is a cycle,
-/// while a digest reachable by two paths is a DIAMOND — two layers sharing a
-/// base, the most ordinary composition there is — and is walked once.
-pub fn walk_installed(
-    store: &crate::store::Store,
-    entry: &crate::store::InstalledLayer,
-    own_verifier: &crate::verify::PinnedKeyVerifier,
-    own_realm: &str,
-    trusts: &std::collections::BTreeMap<String, crate::keyroles::RealmTrust>,
-    platform: &str,
-) -> Result<Vec<ComposedLayer>, ComposeError> {
-    let verifier_for = |name: &str| {
-        trusts
-            .get(name)
-            .map(|t| Ok(crate::verify::PinnedKeyVerifier::from_trust(t.clone())))
-    };
-    walk_with(
-        store,
-        entry,
-        own_verifier,
-        own_realm,
-        &verifier_for,
-        platform,
-    )
-}
-
-/// How a named realm's verifier is found: `None` is an unknown realm, and
-/// `Some(Err)` is trust material that does not build.
-type VerifierFor<'a> = dyn Fn(&str) -> Option<Result<crate::verify::PinnedKeyVerifier, crate::install::VerifyError>>
-    + 'a;
-
-fn walk_with(
-    store: &crate::store::Store,
-    entry: &crate::store::InstalledLayer,
-    own_verifier: &crate::verify::PinnedKeyVerifier,
-    own_realm: &str,
-    verifier_for: &VerifierFor<'_>,
-    platform: &str,
-) -> Result<Vec<ComposedLayer>, ComposeError> {
-    let mut out = vec![ComposedLayer {
-        store: store.clone(),
-        entry: entry.clone(),
-        realm: own_realm.to_string(),
-    }];
-    let mut ancestors = vec![entry.digest.clone()];
-    walk_one(
-        store,
-        entry,
-        own_verifier,
-        own_realm,
-        verifier_for,
-        platform,
-        &mut ancestors,
-        &mut out,
-    )?;
-    Ok(out)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn walk_one(
-    store: &crate::store::Store,
-    layer: &crate::store::InstalledLayer,
-    own_verifier: &crate::verify::PinnedKeyVerifier,
-    own_realm: &str,
-    verifier_for: &VerifierFor<'_>,
-    platform: &str,
-    ancestors: &mut Vec<String>,
-    out: &mut Vec<ComposedLayer>,
-) -> Result<(), ComposeError> {
-    if ancestors.len() > MAX_DEPTH {
-        return Err(ComposeError::TooDeep);
-    }
-    let Ok(bytes) = std::fs::read(layer.root.join("layer.json")) else {
-        return Ok(());
-    };
-    let view = view(&bytes)?;
-    for inc in &view.includes {
-        if ancestors.contains(&inc.digest) {
-            return Err(ComposeError::Cycle {
-                digest: layer.digest.clone(),
-                via: inc.digest.clone(),
-            });
-        }
-        let Some((owner, entry)) = store
-            .find_anywhere(&inc.digest)
-            .map_err(|e| ComposeError::Io(e.to_string()))?
-        else {
-            return Err(ComposeError::NotInstalled {
-                layer: layer.layer.to_string(),
-                missing: inc.layer.clone().unwrap_or_else(|| inc.digest.clone()),
-            });
-        };
-        // A layer reachable by two paths is walked once, not refused.
-        if out.iter().any(|c| c.entry.digest == entry.digest) {
-            continue;
-        }
-        // Whose root vouches for this layer? The include names a realm, and
-        // that realm's root is authoritative for it — not ours.
-        let named = match &inc.realm {
-            Some(name) => {
-                let v = verifier_for(name)
-                    .ok_or_else(|| ComposeError::UnknownRealm {
-                        layer: layer.layer.to_string(),
-                        realm: name.clone(),
-                    })?
-                    .map_err(|e| ComposeError::Io(e.to_string()))?;
-                Some((v, name.clone()))
-            }
-            None => None,
-        };
-        let (verifier, realm): (&crate::verify::PinnedKeyVerifier, &str) = match &named {
-            Some((v, name)) => (v, name.as_str()),
-            None => (own_verifier, own_realm),
-        };
-        // Each included layer is checked for the platform IT was installed for:
-        // an include already in the store is not laid down again, so a later
-        // `install --platform` leaves the root and its includes recorded for
-        // different platforms. Checking an include for the root's platform
-        // reported its untouched bytes as altered (review of varve#419). The
-        // caller's platform is the fallback for a layer with no record.
-        let own = entry.platform.as_deref().unwrap_or(platform);
-        crate::reverify::verify_installed(&owner, &entry, verifier, own).map_err(|e| {
-            ComposeError::IncludeUnverified {
-                layer: entry.layer.to_string(),
-                realm: realm.to_string(),
-                detail: e.to_string(),
-            }
-        })?;
-        out.push(ComposedLayer {
-            store: owner.clone(),
-            entry: entry.clone(),
-            realm: realm.to_string(),
-        });
-        ancestors.push(entry.digest.clone());
-        walk_one(
-            &owner,
-            &entry,
-            verifier,
-            realm,
-            verifier_for,
-            platform,
-            ancestors,
-            out,
-        )?;
-        ancestors.pop();
-    }
-    Ok(())
-}
-
-/// Every payload of one kind across a whole composition, deduplicated.
-///
-/// The bytes are re-read from the store and re-checked against the digest the
-/// signed manifest records, so a payload altered on disk after install is
-/// caught here rather than handed to an adapter.
-pub fn payloads_of(
-    layers: &[ComposedLayer],
-    want: crate::kind::PayloadKind,
-    platform: &str,
-) -> Result<Vec<VerifiedPayload>, ComposeError> {
-    let mut offered = Vec::new();
-    for l in layers {
-        let bytes = std::fs::read(l.entry.root.join("layer.json"))
-            .map_err(|e| ComposeError::Io(e.to_string()))?;
-        let manifest = crate::manifest::LayerManifest::parse(&bytes)
-            .map_err(|e| ComposeError::Unreadable(e.to_string()))?;
-        for e in &manifest.entries {
-            if e.kind()
-                .map_err(|err| ComposeError::Unreadable(err.to_string()))?
-                != want
-            {
-                continue;
-            }
-            // Only the payloads THIS host has: install platform-filters what
-            // it lays down, so walking another platform's entry would compare
-            // this machine's bytes against that entry's signed digest and
-            // report tampering for a payload built for another machine.
-            if !crate::platform::entry_matches(
-                e.annotations
-                    .get(crate::platform::ANN_PLATFORM)
-                    .map(String::as_str),
-                platform,
-            ) {
-                continue;
-            }
-            let Some(name) = e.annotations.get("eu.pulseengine.tool") else {
-                continue;
-            };
-            let Some(path) = l.store.entry_path(&l.entry, e) else {
-                continue;
-            };
-            let bytes = std::fs::read(&path).map_err(|err| ComposeError::Io(err.to_string()))?;
-            let found = crate::store::manifest_digest(&bytes);
-            if found != e.digest {
-                return Err(ComposeError::Io(format!(
-                    "payload '{name}' of layer {} does not match its signed digest {} — its                      bytes were altered after install",
-                    l.entry.layer, e.digest
-                )));
-            }
-            let version = crate::store::entry_version(e)
-                .unwrap_or_default()
-                .to_string();
-            offered.push((
-                PayloadOrigin {
-                    name: name.clone(),
-                    version: version.clone(),
-                    digest: e.digest.clone(),
-                    realm: l.realm.clone(),
-                    layer: l.entry.layer.to_string(),
-                },
-                VerifiedPayload {
-                    name: name.clone(),
-                    version,
-                    digest: e.digest.clone(),
-                    bytes,
-                    annotations: e.annotations.clone(),
-                    realm: l.realm.clone(),
-                    layer: l.entry.layer.to_string(),
-                },
-            ));
-        }
-    }
-    Ok(union_payloads(offered)?
-        .into_iter()
-        .map(|(_, p)| p)
-        .collect())
 }
