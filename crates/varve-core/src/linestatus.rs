@@ -58,6 +58,139 @@ pub struct KnownProblem {
     pub mitigation: Option<String>,
 }
 
+/// How bad a known problem is, for ordering (REQ-KPSHOW-001).
+///
+/// The document keeps `severity` as text: a consumer must still read a
+/// document signed by an older varve, which let any word through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl std::str::FromStr for Severity {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Ok(Severity::Low),
+            "medium" => Ok(Severity::Medium),
+            "high" => Ok(Severity::High),
+            "critical" => Ok(Severity::Critical),
+            _ => Err(format!("'{s}' is not one of low, medium, high or critical")),
+        }
+    }
+}
+
+impl Severity {
+    pub fn name(self) -> &'static str {
+        match self {
+            Severity::Low => "low",
+            Severity::Medium => "medium",
+            Severity::High => "high",
+            Severity::Critical => "critical",
+        }
+    }
+}
+
+/// Characters that hide or reorder text on a terminal: Unicode's format class
+/// without the two joiners, which some scripts and emoji need.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{0890}'..='\u{0891}' | '\u{08E2}' | '\u{180E}' | '\u{200B}'
+        | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// `text` as one line that cannot drive a terminal. It comes from a signed
+/// document, and still from someone else.
+pub fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_control() || c.is_whitespace() || is_invisible(c))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The lines of `text`, each as [`one_line`] has it, without empty ones. A
+/// warning says different things on different lines, so they are never joined.
+fn text_lines(text: &str) -> Vec<String> {
+    text.split([
+        '\n', '\r', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
+    ])
+    .map(one_line)
+    .filter(|line| !line.is_empty())
+    .collect()
+}
+
+impl KnownProblem {
+    /// Where it is listed. A word varve does not know comes before critical:
+    /// nobody can say that it is less.
+    fn rank(&self) -> (bool, Option<Severity>) {
+        let level = self.severity.parse::<Severity>().ok();
+        (level.is_none(), level)
+    }
+
+    /// The severity as varve reads it: `high` for " HIGH ", and the
+    /// document's own word where varve does not know it.
+    pub fn severity_name(&self) -> String {
+        match self.severity.parse::<Severity>() {
+            Ok(level) => level.name().to_string(),
+            Err(_) => one_line(&self.severity),
+        }
+    }
+
+    /// Whether the document names a workaround, and not only an empty field.
+    fn has_workaround(&self) -> bool {
+        self.workaround
+            .as_deref()
+            .is_some_and(|text| !text_lines(text).is_empty())
+    }
+
+    /// What a person is shown, one string per line.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = vec![format!(
+            "[{}] {}: {}",
+            self.severity_name().replace(['[', ']'], ""),
+            one_line(&self.id),
+            one_line(&self.title)
+        )];
+        for (label, text) in [
+            ("condition", &self.detection),
+            ("workaround", &self.workaround),
+            ("mitigation", &self.mitigation),
+        ] {
+            let lines = text.as_deref().map(text_lines).unwrap_or_default();
+            // What follows the first line stands under it, so that no line of
+            // a document can look like one of varve's own.
+            let labels = std::iter::once(format!("{label}: "))
+                .chain(std::iter::repeat(" ".repeat(label.len() + 2)));
+            out.extend(labels.zip(lines).map(|(l, line)| format!("    {l}{line}")));
+        }
+        out
+    }
+
+    /// Lines that do not end like a sentence although another one follows. A
+    /// reader that joins lines would run the two together.
+    pub fn open_ended_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for text in [&self.detection, &self.workaround, &self.mitigation]
+            .into_iter()
+            .flatten()
+        {
+            let mut lines = text_lines(text);
+            lines.pop();
+            lines.retain(|line| !line.ends_with(['.', ':', ';', '!', '?']));
+            out.extend(lines);
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineStatus {
@@ -629,16 +762,20 @@ impl LineStatus {
     /// What this document says about one layer.
     pub fn report_for(&self, layer: &LayerId) -> LayerStatusReport {
         let name = layer.to_string();
-        let problems: Vec<&KnownProblem> = self
+        let mut problems: Vec<KnownProblem> = self
             .known_problems
             .iter()
             .filter(|kp| kp.affected.iter().any(|a| a == &name))
+            .cloned()
             .collect();
+        // Stable: within one severity the document's order stands.
+        problems.sort_by_key(|kp| std::cmp::Reverse(kp.rank()));
         LayerStatusReport {
             yanked_reason: self.yanked.get(&name).cloned(),
             support_until: self.support_until.clone(),
             problems_total: problems.len(),
-            problems_with_workaround: problems.iter().filter(|kp| kp.workaround.is_some()).count(),
+            problems_with_workaround: problems.iter().filter(|kp| kp.has_workaround()).count(),
+            problems,
         }
     }
 }
@@ -649,6 +786,8 @@ pub struct LayerStatusReport {
     pub support_until: Option<String>,
     pub problems_total: usize,
     pub problems_with_workaround: usize,
+    /// The problems themselves, most severe first (REQ-KPSHOW-001).
+    pub problems: Vec<KnownProblem>,
 }
 
 /// Per-line cache of the newest verified document, under the varve root.
@@ -1224,6 +1363,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed, status(1));
+    }
+
+    // rivet: verifies REQ-KPSHOW-001
+    #[test]
+    fn a_severity_varve_does_not_know_is_listed_first_in_its_own_words() {
+        let mut doc = status(1);
+        let one = |id: &str, severity: &str| KnownProblem {
+            id: id.into(),
+            severity: severity.into(),
+            affected: vec!["2026.07.0".into()],
+            ..doc.known_problems[0].clone()
+        };
+        doc.known_problems = vec![
+            one("A", " LOW "),
+            one("B", "high"),
+            one("C", "Critical"),
+            one("D", "severe"),
+            one("E", "Medium"),
+        ];
+        let report = doc.report_for(&"2026.07.0".parse().unwrap());
+        let shown: Vec<String> = report
+            .problems
+            .iter()
+            .map(|kp| format!("{} {}", kp.id, kp.severity_name()))
+            .collect();
+        assert_eq!(
+            shown,
+            ["D severe", "C critical", "B high", "E medium", "A low"]
+        );
+    }
+
+    // rivet: verifies REQ-KPSHOW-001
+    #[test]
+    fn the_lines_of_a_warning_stay_apart_and_an_open_ended_one_is_found() {
+        let mut kp = status(1).known_problems[0].clone();
+        kp.detection =
+            Some("critical for A: https://a\r\nOnly with x.\u{2028}\n high for B ".into());
+        kp.workaround = Some(" \n ".into());
+        kp.mitigation = None;
+        assert_eq!(
+            kp.lines()[1..],
+            [
+                "    condition: critical for A: https://a",
+                "               Only with x.",
+                "               high for B",
+            ]
+        );
+        assert!(!kp.has_workaround(), "an empty one helps nobody");
+        // The last line has nothing after it to run into.
+        assert_eq!(kp.open_ended_lines(), ["critical for A: https://a"]);
+    }
+
+    // rivet: verifies REQ-KPSHOW-001
+    #[test]
+    fn a_line_loses_what_hides_text_and_keeps_what_writes_it() {
+        assert_eq!(
+            one_line("a\u{1b}[2J\u{202e}b\u{200b}c\u{e0041}"),
+            "a [2J b c"
+        );
+        let joined = "\u{645}\u{6cc}\u{200c}\u{62e} \u{1f469}\u{200d}\u{1f52c}";
+        assert_eq!(one_line(joined), joined);
     }
 
     // rivet: verifies REQ-KP-001

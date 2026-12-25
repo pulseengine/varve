@@ -30,6 +30,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Check that an attestation belongs to the pinned layer: verify the statement against the trust root, then re-hash the carried bytes and confirm the layer it names is the one resolved here (REQ-ATTEST-001)",
     ),
     (
+        "compare-toolchains",
+        "Do several projects build with one identical toolchain?",
+    ),
+    (
         "completions",
         "Emit shell completion scripts (zsh, bash, fish, ...)",
     ),
@@ -110,6 +114,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "pubkey",
         "Print the public half of an existing signing key, in exactly the form a realm's `trust-root` accepts",
+    ),
+    (
+        "record-toolchain",
+        "Write down which binary this build uses for each tool",
     ),
     (
         "run",

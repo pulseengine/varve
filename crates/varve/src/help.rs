@@ -20,7 +20,16 @@ pub(crate) const MAX_WIDTH: usize = 100;
 pub(crate) const GROUPS: &[(&str, &[&str])] = &[
     (
         "Layers",
-        &["install", "verify", "status", "outdated", "list", "diff"],
+        &[
+            "install",
+            "verify",
+            "status",
+            "outdated",
+            "list",
+            "diff",
+            "record-toolchain",
+            "compare-toolchains",
+        ],
     ),
     (
         "Inspect",
