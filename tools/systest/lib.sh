@@ -336,26 +336,55 @@ ensure_registry() {
     "https://github.com/project-zot/zot/releases/download/${ZOT_VERSION}/zot-${pair}"
   sha256_check "$WORK/bin/zot" "$sha"
   chmod +x "$WORK/bin/zot"
-  port="${REGISTRY_PORT:-15151}"
+  trap systest_stop_zot EXIT
+  # A machine runs several jobs side by side, so no port is ours by itself: on
+  # a taken one our zot exits, and the job would talk to another job's registry
+  # until that job ends and takes it away.
+  for _ in $(seq 1 10); do
+    port="${REGISTRY_PORT:-$((20000 + RANDOM % 12000))}"
+    systest_start_zot "$port" && return
+    kill "$ZOT_PID" 2>/dev/null || true
+    [ -z "${REGISTRY_PORT:-}" ] || break
+  done
+  echo "error: no zot of our own came up, last on port $port" >&2
+  exit 1
+}
+
+# On exit: stop our zot, and show its log if the job failed.
+systest_stop_zot() {
+  local status=$?
+  kill "${ZOT_PID:-}" 2>/dev/null || true
+  if [ "$status" -ne 0 ] && [ -f "$WORK/zot.log" ]; then
+    echo "== the registry's log (last 40 lines):" >&2
+    tail -40 "$WORK/zot.log" >&2
+  fi
+}
+
+# Start zot on port $1. Success means that the registry answering there is the
+# one started here: an upload opened through the port shows up in its storage.
+systest_start_zot() {
+  local own="own-$RANDOM$RANDOM"
   cat > "$WORK/zot-config.json" <<EOF
 {
   "distSpecVersion": "1.1.1",
   "storage": { "rootDirectory": "$WORK/zot-storage" },
-  "http": { "address": "127.0.0.1", "port": "$port" },
+  "http": { "address": "127.0.0.1", "port": "$1" },
   "log": { "level": "warn" }
 }
 EOF
   "$WORK/bin/zot" serve "$WORK/zot-config.json" >"$WORK/zot.log" 2>&1 &
   ZOT_PID=$!
-  trap 'kill "$ZOT_PID" 2>/dev/null || true' EXIT
-  REGISTRY="127.0.0.1:$port"
+  REGISTRY="127.0.0.1:$1"
   for _ in $(seq 1 30); do
-    curl -fsS "http://$REGISTRY/v2/" >/dev/null 2>&1 && return
+    if curl -fsS -X POST "http://$REGISTRY/v2/$own/blobs/uploads/" >/dev/null 2>&1; then
+      [ -d "$WORK/zot-storage/$own" ] || return 1
+      echo "== own registry on port $1: the test upload is in its storage"
+      return
+    fi
+    kill -0 "$ZOT_PID" 2>/dev/null || return 1
     sleep 1
   done
-  echo "error: zot did not come up on $REGISTRY; log tail:" >&2
-  tail -20 "$WORK/zot.log" >&2
-  exit 1
+  return 1
 }
 
 # Push a deposited oci-layout into a registry with a STANDARD client, exactly
