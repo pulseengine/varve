@@ -221,6 +221,18 @@ fn a_notice_cannot_drive_the_terminal_or_forge_a_line() {
 
 // rivet: verifies REQ-KPSHOW-001
 #[test]
+fn a_layer_that_is_not_yanked_is_so_by_dated_data_on_this_machine() {
+    let w = World::new();
+    let d = doc(vec![]);
+    let day = d["issued-at"].as_str().unwrap().to_string();
+    w.install(&d);
+    let s = text(&w.varve().arg("status").output().unwrap().stdout);
+    let want = format!("  not yanked in the data on this machine from {day}\n");
+    assert!(s.contains(&want), "{s}");
+}
+
+// rivet: verifies REQ-KPSHOW-001
+#[test]
 fn a_support_window_cannot_drive_the_terminal_or_forge_a_line() {
     // `sign-status` reads only the date before the `T`; the rest is anything.
     let w = World::new();

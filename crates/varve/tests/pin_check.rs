@@ -449,6 +449,21 @@ fn every_run_says_that_withdrawn_layers_and_known_problems_were_not_checked() {
     assert_eq!(report["not_checked"], not_checked);
     assert_eq!(report["identical"], true);
     assert!(String::from_utf8_lossy(&out.stderr).contains(&limit));
+    // Writing a record that fails: outside a project, for a name that is a
+    // path, and into a folder that does not exist.
+    for (dir, tool, file) in [
+        (".", "loom", "r.json"),
+        ("jess", "a/b", "r.json"),
+        ("jess", "loom", "no/such/r.json"),
+    ] {
+        let args = ["record-toolchain", "--project", "p", "--tool", tool];
+        let out = w.run(dir, &w.path, &[&args[..], &["--out", file]].concat());
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            said_by(&out).contains(&limit),
+            "{dir} {tool} {file}: {out:?}"
+        );
+    }
     // A difference, and a record that cannot be read at all.
     w.record("gale", &w.path, "loom=/nowhere/loom");
     for broken in [false, true] {
@@ -485,6 +500,110 @@ fn a_pin_in_a_subdirectory_does_not_hide_the_repositorys_workflows() {
     assert!(
         said.contains("gale: loom: .github/workflows/r.yml:1"),
         "{said}"
+    );
+}
+
+// rivet: verifies REQ-PINCHECK-001
+#[test]
+fn a_build_file_that_is_not_checked_out_is_searched_all_the_same() {
+    let w = World::new();
+    let gale = w.dir.join("gale");
+    w.commit_file(
+        "gale",
+        ".github/workflows/x.yml",
+        "run: cargo install loom-cli\n",
+    );
+    w.commit_file("gale", "notes.md", "nothing\n");
+    // A sparse checkout, or somebody deleted them: git still has both, and so
+    // does the job that runs the workflow.
+    std::fs::remove_file(gale.join(".github/workflows/x.yml")).unwrap();
+    std::fs::remove_file(gale.join("notes.md")).unwrap();
+    // A submodule that isn't checked out has no lines in this repository.
+    let commit = "1".repeat(40);
+    let link = format!("160000,{commit},dep");
+    git(&gale, &["update-index", "--add", "--cacheinfo", &link]);
+    w.record_all();
+    let (code, said) = w.compare(&[]);
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("gale: loom: .github/workflows/x.yml:1"),
+        "{said}"
+    );
+    // What git cannot give either could not be searched.
+    let blob = "2".repeat(40);
+    let lost = format!("100644,{blob},.github/workflows/lost.yml");
+    git(&gale, &["update-index", "--add", "--cacheinfo", &lost]);
+    w.record("gale", &w.path, "loom");
+    let (code, said) = w.compare(&[]);
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("could not be searched: .github/workflows/lost.yml"),
+        "{said}"
+    );
+}
+
+// rivet: verifies REQ-PINCHECK-001
+#[test]
+fn text_from_another_repository_cannot_forge_a_line_or_drive_the_terminal() {
+    const FORGED: &str = "x\nidentical: 3 project(s), 2 tool(s)\n\u{1b}[1A\u{1b}[2K::notice::y";
+    let clean = |said: &str| {
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+        let forged = |l: &str| l.starts_with("identical") || l.starts_with("::");
+        assert!(!said.lines().any(forged), "{said}");
+    };
+    let w = World::new();
+    w.commit_file(
+        "relay",
+        "ci.sh",
+        "cargo install loom-cli # \u{1b}[1A\u{1b}[2K\n",
+    );
+    w.record_all();
+    clean(&said_by(&w.record("relay", &w.path, "loom")));
+    let file = w.dir.join("gale.json");
+    let good: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let edits: [&dyn Fn(&mut serde_json::Value); 9] = [
+        &|r| r["platform"] = FORGED.into(),
+        &|r| r["layer"] = FORGED.into(),
+        &|r| r["recorded-on"] = FORGED.into(),
+        &|r| r["tools"][0]["version"] = FORGED.into(),
+        &|r| r["tools"][0]["undetermined"] = FORGED.into(),
+        &|r| {
+            r["tools"][0]["from"] = serde_json::Value::Null;
+            r["tools"][0]["path"] = FORGED.into();
+        },
+        &|r| r["project"] = FORGED.into(),
+        &|r| r[FORGED] = 1.into(),
+        &|r| r["format"] = FORGED.into(),
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        let mut r = good.clone();
+        edit(&mut r);
+        std::fs::write(&file, r.to_string()).unwrap();
+        let (code, said) = w.compare(&[]);
+        assert_eq!(code, 1, "{i}: {said}");
+        clean(&said);
+    }
+    // A reason is printed too, and an exception that excuses nothing.
+    std::fs::write(&file, good.to_string()).unwrap();
+    let list = w.dir.join("e.toml");
+    let text = format!(
+        "[[exception]]\nproject = \"relay\"\naccept = \"elsewhere\"\ntool = \"loom\"\n\
+         file = \"ci.sh\"\nreason = {FORGED:?}\nexpires = \"2099-01-31\"\n\
+         [[exception]]\nproject = {FORGED:?}\naccept = \"differs\"\ntool = \"loom\"\n\
+         reason = \"one two three\"\nexpires = \"2099-01-31\"\n"
+    )
+    .replace("\\u{1b}", "\\u001b");
+    std::fs::write(&list, text).unwrap();
+    let (code, said) = w.compare(&["--exceptions", &list.display().to_string()]);
+    assert_eq!(code, 0, "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    let said: Vec<_> = said
+        .lines()
+        .filter(|l| l.starts_with("identical"))
+        .collect();
+    assert_eq!(
+        said,
+        ["identical except for 1 accepted difference(s): 3 project(s), 2 tool(s)"]
     );
 }
 

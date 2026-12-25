@@ -109,14 +109,15 @@ impl Record {
     pub fn parse(bytes: &[u8]) -> Result<Self, ToolchainError> {
         // The version first, so a newer record says so instead of failing on
         // a field this varve does not know.
-        let value: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|e| ToolchainError::Record(e.to_string()))?;
+        // The error repeats text of the file, which comes from someone else.
+        let refuse = |e: serde_json::Error| ToolchainError::Record(crate::one_line(&e.to_string()));
+        let value: serde_json::Value = serde_json::from_slice(bytes).map_err(refuse)?;
         match value["format"].as_u64() {
             Some(f) if f == u64::from(FORMAT) => {}
             Some(f) => return Err(ToolchainError::Format(f)),
             None => return Err(ToolchainError::Record("it states no format".into())),
         }
-        serde_json::from_value(value).map_err(|e| ToolchainError::Record(e.to_string()))
+        serde_json::from_value(value).map_err(refuse)
     }
 }
 
@@ -424,24 +425,40 @@ fn differences(
     // An accepted odd one out must not decide what the others are held to, so
     // a binary is ranked by who uses it without an exception; everybody
     // together breaks the tie, also when all are excepted.
-    let mut common: Option<((bool, usize, usize), &Used<'_>)> = None;
-    for u in &used {
-        let same = || used.iter().filter(|o| u.same_as(o));
-        let rank = (
-            !excepted(u.project),
-            same().filter(|o| !excepted(o.project)).count(),
-            same().count(),
-        );
-        if common.as_ref().is_none_or(|(most, _)| rank > *most) {
-            common = Some((rank, u));
+    let most_used = |among: &[&Used<'_>]| {
+        let mut most: Option<((bool, usize, usize), usize)> = None;
+        for (i, u) in among.iter().enumerate() {
+            let same = || among.iter().filter(|o| u.same_as(o));
+            let rank = (
+                !excepted(u.project),
+                same().filter(|o| !excepted(o.project)).count(),
+                same().count(),
+            );
+            if most.is_none_or(|(best, _)| rank > best) {
+                most = Some((rank, i));
+            }
         }
-    }
-    let Some((_, common)) = common else {
+        most.map(|(_, i)| i)
+    };
+    let all: Vec<&Used<'_>> = used.iter().collect();
+    let Some(common) = most_used(&all).map(|i| all[i]) else {
         return Vec::new();
     };
     used.iter()
-        .filter(|u| !u.same_as(common))
-        .map(|u| {
+        .filter_map(|u| {
+            if !u.same_as(common) {
+                return Some((u, common));
+            }
+            // Two binaries on one platform can both be "the same" as one on
+            // another. They are still two, so each platform is compared alone.
+            let near: Vec<&Used<'_>> = used
+                .iter()
+                .filter(|o| o.platform == u.platform && o.same_as(common))
+                .collect();
+            let held_to = near[most_used(&near)?];
+            (!u.same_as(held_to)).then_some((u, held_to))
+        })
+        .map(|(u, common)| {
             let what = format!(
                 "it uses {}, and {} uses {}",
                 u.describe(),
@@ -777,6 +794,39 @@ mod tests {
             file: None,
             reason: "agreed until January".into(),
             expires: expires.into(),
+        }
+    }
+
+    // rivet: verifies REQ-PINCHECK-001
+    #[test]
+    fn a_third_platform_does_not_hide_two_binaries_on_one() {
+        let mut r = three();
+        r[1].tools[0].sha256 = Some("sha256:bb".into());
+        r[2].tools[0].sha256 = Some("sha256:cc".into());
+        r[2].platform = "mac".into();
+        // Whichever comes first, one of the two on linux is named, and never
+        // the one that has a platform to itself.
+        for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0]] {
+            let r = order.map(|i| r[i].clone());
+            let c = check(&r, &[]);
+            assert_eq!(c.findings.len(), 1, "{order:?}: {c:?}");
+            let f = &c.findings[0];
+            assert!(
+                f.project != "c" && f.kind == Kind::Differs,
+                "{order:?}: {f:?}"
+            );
+            assert!(
+                f.what.contains("sha256:aa") && f.what.contains("sha256:bb"),
+                "{order:?}: {f:?}"
+            );
+        }
+        // An exception for one of them accepts it, whatever the order.
+        for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0], [2, 1, 0]] {
+            let r = order.map(|i| r[i].clone());
+            for p in ["a", "b"] {
+                let c = check(&r, &[except(p, "loom", "2027-01-31")]);
+                assert!(c.passes() && c.excused.len() == 1, "{order:?} {p}: {c:?}");
+            }
         }
     }
 

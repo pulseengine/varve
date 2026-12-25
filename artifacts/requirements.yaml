@@ -5783,11 +5783,13 @@ artifacts:
       instead of the layer, and for anything that could not be determined.
       A finding is accepted only through an exception that names project,
       tool, kind of finding, reason and last day; an expired one does not
-      count, and anything undetermined cannot be accepted. The answer is
+      count, and anything undetermined cannot be accepted. Text from a record, an
+      exception or a build file is printed as cleaned lines. A tracked build
+      file that is not checked out is read from git. The answer is
       "identical" and nothing broader, and "identical except for" a number
       where a difference was accepted. Neither command looks at whether a
-      layer was withdrawn or has known problems. Every run of either shall say
-      that this was NOT checked, whatever its answer, also when it ends with
+      layer was withdrawn or has known problems. Every run of either that gets
+      past its arguments shall say that this was NOT checked, whatever its answer, also when it ends with
       an error of its own: in the text, in the JSON, in the record, and in
       the documentation of the exit codes.
     tags: [pin, ci]

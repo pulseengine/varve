@@ -566,7 +566,9 @@ enum Cmd {
     },
     /// Show support window, yanks and known problems.
     ///
-    /// For the pinned layer, from the newest verified line-status document.
+    /// For the pinned layer, from the newest verified line-status document on
+    /// this machine. It does not ask the registry, so the data can be out of
+    /// date; every answer names its date.
     ///
     /// EXITS 3 WHEN THE PINNED LAYER IS YANKED — a signed yank exists to stop a
     /// build, so a pipeline gates on the exit code and never on stdout. See `varve
@@ -587,7 +589,8 @@ enum Cmd {
     /// Write down which binary this build uses for each tool.
     ///
     /// Run it in the job that runs the tools, with that job's PATH. The file
-    /// goes to `varve compare-toolchains`. It records facts and judges none, so
+    /// goes to `varve compare-toolchains`. It looks once: run it right before
+    /// the tools. It records facts and judges none, so
     /// it exits 0 also for a tool that is not the layer's.
     RecordToolchain {
         /// The project's name, as the comparison will ask for it.
@@ -1819,9 +1822,10 @@ fn status(
                 );
             }
         }
+        let day = varve_core::one_line(&doc.issued_at);
         match &verdict.yanked_reason {
             Some(reason) => outln!(out, "  YANKED: {}", varve_core::one_line(reason)),
-            None => outln!(out, "  not yanked"),
+            None => outln!(out, "  not yanked in the data on this machine from {day}"),
         }
         match &verdict.support_until {
             Some(until) => match varve_core::support::standing(until, &today_rfc3339()) {
@@ -1844,7 +1848,6 @@ fn status(
             },
             None => outln!(out, "  no stated support window"),
         }
-        let day = varve_core::one_line(&doc.issued_at);
         if verdict.problems.is_empty() {
             outln!(
                 out,
@@ -7904,6 +7907,18 @@ fn record_toolchain(
     tools: &[String],
     out: &std::path::Path,
 ) -> anyhow::Result<()> {
+    let answer = write_record(store, project, tools, out);
+    // Said also when no record could be written.
+    println!("{}", varve_core::toolchain::not_checked_line());
+    answer
+}
+
+fn write_record(
+    store: &Store,
+    project: &str,
+    tools: &[String],
+    out: &std::path::Path,
+) -> anyhow::Result<()> {
     use varve_core::toolchain::{FORMAT, NOT_CHECKED, Record};
     let ctx = dispatch_ctx(store)?;
     let resolved = resolve(&ctx.pin, &ctx.store)?;
@@ -7941,7 +7956,6 @@ fn record_toolchain(
     std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
     print!("{}", describe_record(&record));
     print!("{}", describe_rest(&record));
-    println!("{}", varve_core::toolchain::not_checked_line());
     println!("recorded in {}", out.display());
     Ok(())
 }
@@ -7986,18 +8000,32 @@ fn outside_installs(
     };
     let top = path_of(top.strip_suffix(b"\n").unwrap_or(&top));
     let mut found = Vec::new();
-    let listing = git_in(&top, &["ls-files", "-z"])?;
-    for file in listing.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+    // Each entry reads `<mode> <object> <stage>\t<path>`.
+    let listing = git_in(&top, &["ls-files", "--stage", "-z"])?;
+    for entry in listing.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let odd = || "git lists its files in an unknown form".to_string();
+        let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(odd)?;
+        let (about, file) = (String::from_utf8_lossy(&entry[..tab]), &entry[tab + 1..]);
         let path = top.join(path_of(file));
         let file = String::from_utf8_lossy(file);
         // A submodule or a link to a directory holds no lines of its own.
-        if path.is_dir() {
+        if about.starts_with("160000 ") || path.is_dir() {
             continue;
         }
         let text = match std::fs::read(&path) {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            // Tracked and not there: no build can run it.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            // Tracked and not there, as in a sparse checkout: the job that runs
+            // it has it all the same, so it is read from git. The name decides
+            // whether it is worth asking for.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !varve_core::toolchain::is_build_file(&file, "#!") {
+                    continue;
+                }
+                let object = about.split(' ').nth(1).ok_or_else(odd)?;
+                let bytes = git_in(&top, &["cat-file", "blob", object])
+                    .map_err(|e| format!("{file}: {e}"))?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
             Err(e) => return Err(format!("{file}: {e}")),
         };
         if varve_core::toolchain::is_build_file(&file, &text) {
@@ -8174,13 +8202,14 @@ fn signed_source(
 }
 
 /// What a record holds beside the tools, so that nobody reads three clean
-/// lines and misses the rest.
+/// lines and misses the rest. The lines come from the project's files.
 fn describe_rest(r: &varve_core::toolchain::Record) -> String {
+    use varve_core::one_line;
     let mut out = String::new();
     match &r.outside_installs {
         None => out.push_str(&format!(
             "  the build files could not be searched: {}\n",
-            r.search_error.as_deref().unwrap_or("?")
+            one_line(r.search_error.as_deref().unwrap_or("?"))
         )),
         Some(lines) if !lines.is_empty() => {
             out.push_str(&format!(
@@ -8188,7 +8217,8 @@ fn describe_rest(r: &varve_core::toolchain::Record) -> String {
                 lines.len()
             ));
             for l in lines {
-                out.push_str(&format!("    {}:{} {}\n", l.file, l.line, l.text));
+                let from = format!("{}:{} {}", l.file, l.line, l.text);
+                out.push_str(&format!("    {}\n", one_line(&from)));
             }
         }
         Some(_) => {}
@@ -8196,8 +8226,11 @@ fn describe_rest(r: &varve_core::toolchain::Record) -> String {
     out
 }
 
+/// A record comes from another repository, so each of its lines is cleaned.
 fn describe_record(r: &varve_core::toolchain::Record) -> String {
-    let mut out = format!("{} on {}, layer {}\n", r.project, r.platform, r.layer);
+    use varve_core::one_line;
+    let head = format!("{} on {}, layer {}", r.project, r.platform, r.layer);
+    let mut out = one_line(&head) + "\n";
     for t in &r.tools {
         let line = match (&t.undetermined, &t.from, &t.sha256) {
             (Some(why), _, _) => format!("could not be determined: {why}"),
@@ -8213,7 +8246,7 @@ fn describe_record(r: &varve_core::toolchain::Record) -> String {
                 t.path.as_deref().unwrap_or("?")
             ),
         };
-        out.push_str(&format!("  {} {line}\n", t.tool));
+        out.push_str(&format!("  {}\n", one_line(&format!("{} {line}", t.tool))));
     }
     out
 }
@@ -8284,11 +8317,11 @@ fn compare_records(
                 "accepted until {}: {}\n  because: {}",
                 e.expires,
                 finding_line(&e.finding),
-                e.reason
+                varve_core::one_line(&e.reason)
             );
         }
         for idle in &result.idle_exceptions {
-            println!("note: the exception for {idle}");
+            println!("note: the exception for {}", varve_core::one_line(idle));
         }
     }
     if !result.passes() {
@@ -8317,11 +8350,12 @@ fn compare_records(
 }
 
 fn finding_line(f: &varve_core::toolchain::Finding) -> String {
-    if f.tool == varve_core::toolchain::WHOLE {
+    let line = if f.tool == varve_core::toolchain::WHOLE {
         format!("{}: {}", f.project, f.what)
     } else {
         format!("{}: {}: {}", f.project, f.tool, f.what)
-    }
+    };
+    varve_core::one_line(&line)
 }
 
 fn which(store: &Store, tool: &str) -> anyhow::Result<()> {

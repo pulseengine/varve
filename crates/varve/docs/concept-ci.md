@@ -132,7 +132,7 @@ other topics told you to write it (`docs verify`: "run it in CI";
 varve install                       # resolves the pin, fails closed
 varve verify --all                  # every layer in the store, every realm
 varve verify --lockfile Cargo.lock  # the lockfile agrees with the layer
-varve status                        # exits 3 if the pinned layer is YANKED
+varve status                        # exits 3 if the data on this machine says YANKED
 ```
 
 Four commands, four different questions:

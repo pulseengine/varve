@@ -84,7 +84,7 @@ impl Outcome {
                  typo as a verification failure"
             }
             Outcome::Yanked => {
-                "the pinned layer is YANKED by a signed line-status document. varve answered; \
+                "the pinned layer is YANKED by the signed line-status document on this machine. varve answered; \
                  the answer stops the build"
             }
             Outcome::NoMatch => "the query ran and matched nothing",
@@ -199,9 +199,10 @@ pub fn render_topic() -> String {
          varve install                 # fetch + verify the pinned layer\n\
          varve verify                  # re-check it offline, including PATH shadowing\n\
          \n\
-         # A yanked layer must stop the build. `status` exits 3 when the pinned\n\
-         # layer is yanked by a signed line-status document, 0 when it is not,\n\
-         # and 1 when it could not answer at all — three outcomes, three codes.\n\
+         # A yanked layer must stop the build. `status` exits 3 when the signed\n\
+         # line-status document on this machine yanks the pinned layer, 0 when\n\
+         # that document does not, and 1 when it could not answer at all. It\n\
+         # does not ask the registry, so the document can be out of date.\n\
          varve status\n\
          ```\n\n\
          Branch on the yank rather than aborting on it:\n\n\

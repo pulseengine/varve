@@ -2,7 +2,7 @@
 
 Reports the support window, yank state, and known problems for the pinned layer's line, from the newest verified line-status document (cached at install, or ingested with --from-file).
 
-**It covers the pinned layer of one project, and only what the document on this machine says.** It does NOT check whether several projects use identical tools; that is `varve compare-toolchains`, which in turn does not look at withdrawn layers or known problems.
+**It covers the pinned layer of one project, and only what the document on this machine says.** It does NOT check whether several projects use identical tools; that is `varve compare-toolchains`, which in turn does not look at withdrawn layers or known problems. `status` does not ask the registry: a layer withdrawn after the date it names is not shown as withdrawn.
 
 Each known problem of the pinned layer is listed, most severe first, with what the realm wrote about it:
 

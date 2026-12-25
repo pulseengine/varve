@@ -5,14 +5,15 @@
 ### Added
 
 - **Do several projects build with identical tools?** `varve
-  record-toolchain` writes down, inside a build, which binary each tool really
-  is, and `varve compare-toolchains` compares those records (REQ-PINCHECK-001).
+  record-toolchain` writes down, inside a build, which binary each tool is at
+  that moment, and `varve compare-toolchains` compares those records (REQ-PINCHECK-001).
   It fails for a tool downloaded beside the layer, for one taken from PATH and
   for anything that could not be determined. A difference can be accepted with
   a reason and an expiry date.
 
   **It covers only whether the tools are identical.** It does NOT check whether
-  a layer was withdrawn or has known problems, and every run says so.
+  a layer was withdrawn or has known problems, and every run that gets past
+  its arguments says so.
 
 ### Changed
 
@@ -22,6 +23,9 @@
   `problems`. The line with the count reads differently, and with none it says
   "none found in the data on this machine from" a date. The exit code does not
   change. An empty workaround no longer counts as one.
+- `varve status` prints "not yanked in the data on this machine from" a date
+  instead of a bare "not yanked". It does not ask the registry, so that data
+  can be out of date.
 - `varve status | grep -q …` no longer ends in exit 101 when the reader closes
   the pipe early.
 - `varve sign-status` warns about a line of a known problem that would run into
