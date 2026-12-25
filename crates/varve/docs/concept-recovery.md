@@ -45,7 +45,9 @@ Three things follow, all observed:
   Each counter the machine accepted is an empty file there, named
   `<line>-<counter>`. The highest one is the mark. `state/high-water-marks.json`
   is the file of versions before v0.49.0. It is still read and kept up to date,
-  and where the two differ the higher number counts.
+  and where the two differ the higher number counts. Do not run a varve before
+  v0.49.0 and a newer one at the same time on one folder: the older one writes
+  back the whole file as it read it, and a mark it had just accepted can be lost.
 - **The damaged layer stays executable.** `verify` reports the tampered payload
   (`does not match its signed digest … its bytes were altered`, exit 1), but
   `varve run -- <tool>` runs it and `varve which <tool>` prints its path and

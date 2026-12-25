@@ -1901,9 +1901,7 @@ fn a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was() {
     let c = consent_scenario(None);
     // As an older version could leave it: without this line, and longer than
     // the limit below, so that writing it breaks off in the middle.
-    let marks: std::collections::BTreeMap<String, u64> = (0..20_000)
-        .map(|i| (format!("{}.01", 3000 + i), 1))
-        .collect();
+    let marks = std::collections::BTreeMap::from([("x".repeat(200_000), 1u64)]);
     let state = c.fx.root.join("state");
     let file = state.join("high-water-marks.json");
     std::fs::write(&file, serde_json::to_vec(&marks).unwrap()).unwrap();
@@ -1934,6 +1932,36 @@ fn a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was() {
         .filter(|name| name.contains(".json."))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+// rivet: verifies REQ-MARKSAPART-001
+#[cfg(unix)]
+#[test]
+fn a_damaged_older_file_of_marks_is_refused_and_the_way_out_it_names_works() {
+    let c = consent_scenario(None);
+    c.install(&c.newer_layout).success();
+    let file = c.fx.root.join("state/high-water-marks.json");
+    std::fs::write(&file, r#"{"2026.08": 5, "2026.0"#).unwrap();
+    let refused = c.install(&c.newer_layout).failure().code(1);
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+    assert!(said.contains(&file.display().to_string()), "{said}");
+    assert!(
+        said.contains("a mark that is recorded nowhere else"),
+        "{said}"
+    );
+    // The command is run exactly as it is printed.
+    let command = said.split('`').nth(1).expect("the message names a command");
+    let ran = std::process::Command::new("/bin/sh")
+        .args(["-c", command])
+        .status()
+        .unwrap();
+    assert!(ran.success(), "{command}");
+    c.install(&c.newer_layout).success();
+    // The line kept its mark: the entries were not in the damaged file.
+    c.pin_by_name("2026.08.0");
+    c.install(&c.older_layout)
+        .failure()
+        .stderr(predicate::str::contains("high-water mark is 5"));
 }
 
 // rivet: verifies REQ-ROLLBACK-002, REQ-ROLLBACK-001

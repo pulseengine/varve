@@ -9,7 +9,15 @@
   (REQ-MARKSAPART-001). Each accepted counter is now an entry of its own under
   `state/high-water-marks/`. `state/high-water-marks.json` is still read and
   kept up to date for an older varve that shares the folder. Lowering a mark by
-  hand now takes both; see `varve docs recovery`.
+  hand now takes both; see `varve docs recovery`. Do not run an older varve and
+  this one at the same time on one folder.
+- `varve install` no longer reports success for a layer that `varve verify`
+  refuses as below its line's high-water mark (REQ-INSTALLVERIFY-001). It
+  compared once, before fetching, so a newer layer of the line accepted
+  meanwhile, by another install or as an included layer of the same one, went
+  unnoticed. Such an install now ends with exit code 1.
+- The message about a damaged `state/high-water-marks.json` names the command
+  that leads out.
 
 ### Internal
 

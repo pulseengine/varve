@@ -872,7 +872,10 @@ fn install_inner(
         .filter(|name| !tools.iter().any(|t| t.name == *name))
         .collect();
 
-    // 6. Lay down.
+    // 6. Lay down, unless another install accepted a newer layer of the line
+    // while this one was fetching.
+    marks.refresh()?;
+    still_current(marks, &manifest, digest_consent.is_some())?;
     let payloads: Vec<crate::store::Payload<'_>> = tools
         .iter()
         .map(|t| crate::store::Payload {
@@ -929,6 +932,10 @@ fn install_inner(
     // 7. Only a fully landed layer advances the high-water mark — or the
     // cached index it was checked against (REQ-INDEXAUTH-001 clause 2).
     marks.advance(&manifest)?;
+    // Asked once more now that the mark is recorded: of two installs of one
+    // line at once, whichever records second sees the other's mark, so the
+    // older layer is never reported as installed over a newer one.
+    still_current(marks, &manifest, digest_consent.is_some())?;
     if let Some((doc, bytes)) = &accepted_index {
         index_cache.update(&line_str, bytes, doc)?;
     }
@@ -951,6 +958,27 @@ fn install_inner(
         platform: policy.platform.to_string(),
         platform_gaps,
     })
+}
+
+/// Refuse a layer that is below its line's mark by now (REQ-INSTALLVERIFY-001),
+/// unless the pin's digest was already taken as consent to go below it.
+fn still_current(
+    marks: &HighWaterMarks,
+    manifest: &LayerManifest,
+    consented: bool,
+) -> Result<(), InstallError> {
+    match marks.check(manifest) {
+        RollbackVerdict::Rollback {
+            line,
+            presented,
+            high_water,
+        } if !consented => Err(InstallError::Rollback {
+            line,
+            presented,
+            high_water,
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// Why a digest-pinned layer below the mark may NOT be installed on the pin's
@@ -1537,6 +1565,83 @@ mod tests {
             "got: {err}"
         );
         assert!(store.list().unwrap().is_empty());
+    }
+
+    /// Serves counter 1 of the line and lets another install accept counter 9
+    /// of it, at the moment named.
+    struct Overtaken<'a> {
+        inner: MemorySource,
+        root: &'a std::path::Path,
+        while_fetching: bool,
+    }
+
+    impl Overtaken<'_> {
+        fn another_install_accepts_a_newer_layer(&self) {
+            let newer =
+                manifest_with_tools("2026.07.2", "qualified", 9, "2026-08-01T00:00:00Z", &[]);
+            HighWaterMarks::load(self.root)
+                .unwrap()
+                .advance(&LayerManifest::parse(&newer).unwrap())
+                .unwrap();
+        }
+    }
+
+    impl LayerSource for Overtaken<'_> {
+        fn fetch_manifest(&self, layer: &LayerRef) -> Result<Vec<u8>, SourceError> {
+            self.inner.fetch_manifest(layer)
+        }
+        fn fetch_blob(&self, digest: &str) -> Result<Vec<u8>, SourceError> {
+            if self.while_fetching {
+                self.another_install_accepts_a_newer_layer();
+            }
+            self.inner.fetch_blob(digest)
+        }
+        // Asked after the layer was laid down, before its mark is recorded.
+        fn fetch_attestations(
+            &self,
+            _: &LayerRef,
+        ) -> Result<Vec<crate::attestcarry::CarriedAttestation>, SourceError> {
+            if !self.while_fetching {
+                self.another_install_accepts_a_newer_layer();
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    // rivet: verifies REQ-INSTALLVERIFY-001
+    #[test]
+    fn an_install_overtaken_by_a_newer_layer_of_its_line_is_refused() {
+        for while_fetching in [true, false] {
+            let (_tmp, store, mut marks) = setup();
+            let (bytes, blobs) = july(); // counter 1
+            let source = Overtaken {
+                inner: memory_source(&bytes, &blobs),
+                root: store.root(),
+                while_fetching,
+            };
+            let err = install(
+                &pin("2026.07.0"),
+                &source,
+                &AcceptAll,
+                &store,
+                &mut marks,
+                &policy(),
+            )
+            .expect_err("a layer below the line's mark must not be reported as installed");
+            assert!(
+                matches!(
+                    err,
+                    InstallError::Rollback {
+                        presented: 1,
+                        high_water: 9,
+                        ..
+                    }
+                ),
+                "got: {err}"
+            );
+            // Overtaken while it was still fetching, it leaves no layer behind.
+            assert_eq!(store.list().unwrap().is_empty(), while_fetching);
+        }
     }
 
     // rivet: verifies REQ-ROLLBACK-001

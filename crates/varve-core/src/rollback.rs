@@ -85,7 +85,10 @@ pub enum RollbackError {
         source: std::io::Error,
     },
     #[error(
-        "{path}: high-water-mark state is corrupt: {reason} — refusing to guess; repair or remove the file"
+        "{path} is damaged: {reason}. It is the file in which versions of varve before v0.49.0 keep \
+         the high-water marks, and it may hold a mark that is recorded nowhere else, so this is \
+         refused. To go on without it, run `mv '{path}' '{path}.damaged'`, then install the newest \
+         layer of each line you use once, one after the other"
     )]
     Corrupt { path: String, reason: String },
 }
@@ -93,16 +96,24 @@ pub enum RollbackError {
 impl HighWaterMarks {
     /// Load the marks stored under `root` (missing file = first contact).
     pub fn load(root: &Path) -> Result<Self, RollbackError> {
-        let state = root.join("state");
-        let mut marks = read_file(&state.join(FILE))?;
-        for (line, counter) in read_entries(&state.join(ENTRIES))? {
-            raise(&mut marks, line, counter);
-        }
-        Ok(HighWaterMarks {
-            state,
-            marks,
+        let mut marks = HighWaterMarks {
+            state: root.join("state"),
+            marks: BTreeMap::new(),
             carried: Carried::default(),
-        })
+        };
+        marks.refresh()?;
+        Ok(marks)
+    }
+
+    /// Take in what other installs have recorded since; no mark falls.
+    pub fn refresh(&mut self) -> Result<(), RollbackError> {
+        for (line, counter) in read_file(&self.state.join(FILE))? {
+            raise(&mut self.marks, line, counter);
+        }
+        for (line, counter) in read_entries(&self.state.join(ENTRIES))? {
+            raise(&mut self.marks, line, counter);
+        }
+        Ok(())
     }
 
     /// Remember a line index that VERIFIED against the realm's root during this
@@ -203,36 +214,82 @@ impl HighWaterMarks {
     /// Record acceptance of a manifest: raise the line's mark to the
     /// manifest's counter (never lowers) and persist.
     pub fn advance(&mut self, manifest: &LayerManifest) -> Result<(), RollbackError> {
-        let line = manifest.layer.line().to_string();
-        raise(&mut self.marks, line.clone(), manifest.counter);
-        let mark = self.marks[&line];
-        self.persist(&line, mark)
+        self.record(manifest, || ())
     }
 
-    /// Record one line's mark: its own entry first, which is what counts, then
-    /// the file older versions read.
+    /// The mark's own entry comes first, it is what counts; then the file older
+    /// versions read is brought up to date. `before_replacing` is for tests: it
+    /// runs at the last moment at which an older varve can still write there.
     ///
-    /// If the second write fails, on a full disk for example, the install ends
-    /// with an error and the mark stands all the same. That is intended: a mark
-    /// is recorded only after the layer was verified and laid down.
-    fn persist(&self, line: &str, mark: u64) -> Result<(), RollbackError> {
+    /// If something after the entry fails, on a full disk for example, the
+    /// install ends with an error and the mark stands all the same. That is
+    /// intended: it is recorded only after the layer was verified and laid down.
+    fn record(
+        &mut self,
+        manifest: &LayerManifest,
+        before_replacing: impl FnOnce(),
+    ) -> Result<(), RollbackError> {
+        let line = manifest.layer.line().to_string();
+        raise(&mut self.marks, line.clone(), manifest.counter);
+        self.write_entry(&line, self.marks[&line])?;
+
+        let path = self.state.join(FILE);
+        let old = read_file(&path)?;
+        self.keep(&old)?;
+        self.refresh()?;
+        if old == self.marks {
+            return Ok(());
+        }
+        // An older varve writes in place. A second name for its file shows what
+        // it wrote up to the moment ours takes the name. A file system without
+        // second names leaves that moment open.
+        let aside = self.state.join(format!(".{FILE}.{:016x}", random()));
+        let linked = std::fs::hard_link(&path, &aside).is_ok();
+        before_replacing();
+        let bytes = serde_json::to_vec_pretty(&self.marks).expect("marks serialize");
+        let replaced = replace_file(&self.state, &path, &bytes);
+        let late = if linked {
+            // Named as the file it was; the second name is gone afterwards.
+            let late = read_file(&aside).map_err(|e| match e {
+                RollbackError::Corrupt { reason, .. } => RollbackError::Corrupt {
+                    path: path.display().to_string(),
+                    reason,
+                },
+                other => other,
+            });
+            let _ = std::fs::remove_file(&aside);
+            late
+        } else {
+            Ok(BTreeMap::new())
+        };
+        replaced?;
+        self.keep(&late?)
+    }
+
+    /// Give every mark that only the older file holds an entry of its own.
+    fn keep(&mut self, old: &BTreeMap<String, u64>) -> Result<(), RollbackError> {
+        let entries = read_entries(&self.state.join(ENTRIES))?;
+        for (line, &mark) in old {
+            let known = entries.iter().any(|(l, have)| l == line && *have >= mark);
+            if !known && parse_entry(&format!("{line}-{mark}")).is_some() {
+                self.write_entry(line, mark)?;
+                raise(&mut self.marks, line.clone(), mark);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_entry(&self, line: &str, mark: u64) -> Result<(), RollbackError> {
         let dir = self.state.join(ENTRIES);
-        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
         let entry = dir.join(format!("{line}-{mark}"));
+        if entry.is_file() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
         std::fs::File::create(&entry)
             .and_then(|f| f.sync_all())
             .map_err(|e| io(&entry, e))?;
-        sync_dir(&dir)?;
-
-        // Read again: another install may have raised other lines meanwhile.
-        let path = self.state.join(FILE);
-        let mut old = read_file(&path)?;
-        if old.get(line).is_some_and(|&have| have >= mark) {
-            return Ok(());
-        }
-        raise(&mut old, line.to_string(), mark);
-        let bytes = serde_json::to_vec_pretty(&old).expect("marks serialize");
-        replace_file(&self.state, &path, &bytes)
+        sync_dir(&dir)
     }
 }
 
@@ -252,7 +309,21 @@ fn raise(marks: &mut BTreeMap<String, u64>, line: String, counter: u64) {
     *mark = (*mark).max(counter);
 }
 
+/// An older varve empties the file and writes it again, so what looks damaged
+/// may be half written: it gets half a second to finish.
 fn read_file(path: &Path) -> Result<BTreeMap<String, u64>, RollbackError> {
+    let mut read = read_file_once(path);
+    for _ in 0..10 {
+        if !matches!(read, Err(RollbackError::Corrupt { .. })) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        read = read_file_once(path);
+    }
+    read
+}
+
+fn read_file_once(path: &Path) -> Result<BTreeMap<String, u64>, RollbackError> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| RollbackError::Corrupt {
             path: path.display().to_string(),
@@ -277,7 +348,7 @@ fn read_entries(dir: &Path) -> Result<Vec<(String, u64)>, RollbackError> {
     Ok(found)
 }
 
-/// `<line>-<counter>`, exactly as [`HighWaterMarks::persist`] writes it; any
+/// `<line>-<counter>`, exactly as [`HighWaterMarks::write_entry`] writes it; any
 /// other name in the folder is not ours.
 fn parse_entry(name: &str) -> Option<(String, u64)> {
     let (line, counter) = name.split_once('-')?;
@@ -286,15 +357,19 @@ fn parse_entry(name: &str) -> Option<(String, u64)> {
     (format!("{line}-{counter}") == name).then(|| (line.to_string(), counter))
 }
 
+/// Random, not the process number: containers sharing a volume can have the
+/// same one.
+fn random() -> u64 {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    RandomState::new().build_hasher().finish()
+}
+
 /// Replace `path` by a rename, so that a reader sees the old file or the new
 /// one and a process killed on the way leaves the old one whole.
 fn replace_file(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), RollbackError> {
-    use std::hash::{BuildHasher, Hasher, RandomState};
     use std::io::Write;
-    // Random, not the process number: containers sharing a volume can have the
-    // same one. `create_new` refuses a name in use.
-    let random = RandomState::new().build_hasher().finish();
-    let tmp = dir.join(format!(".{FILE}.{random:016x}"));
+    // `create_new` refuses a name in use.
+    let tmp = dir.join(format!(".{FILE}.{:016x}", random()));
     let written = std::fs::File::create_new(&tmp)
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, path));
@@ -717,6 +792,99 @@ mod tests {
             HighWaterMarks::load(tmp.path()),
             Err(RollbackError::Io { .. })
         ));
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
+    fn every_mark_of_the_older_file_becomes_an_entry_at_the_next_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let file = state.join("high-water-marks.json");
+        std::fs::write(&file, br#"{"2026.06": 7}"#).unwrap();
+        HighWaterMarks::load(tmp.path())
+            .unwrap()
+            .advance(&manifest("2026.07.1", 5))
+            .unwrap();
+        // An older version now writes back what it read before.
+        std::fs::write(&file, b"{}").unwrap();
+        let now = HighWaterMarks::load(tmp.path()).unwrap();
+        assert_eq!(now.mark(manifest("2026.06.0", 1).layer.line()), Some(7));
+        assert_eq!(now.mark(manifest("2026.07.0", 1).layer.line()), Some(5));
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[cfg(unix)]
+    #[test]
+    fn what_an_older_version_writes_at_the_last_moment_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.06.1", 2)).unwrap();
+        let file = tmp.path().join("state/high-water-marks.json");
+        marks
+            .record(&manifest("2026.07.1", 5), || {
+                std::fs::write(&file, br#"{"2026.06": 2, "2026.08": 9}"#).unwrap();
+            })
+            .unwrap();
+        assert_eq!(marks.mark(manifest("2026.08.0", 1).layer.line()), Some(9));
+        let now = HighWaterMarks::load(tmp.path()).unwrap();
+        for (layer, mark) in [("2026.06.0", 2), ("2026.07.0", 5), ("2026.08.0", 9)] {
+            assert_eq!(now.mark(manifest(layer, 1).layer.line()), Some(mark));
+        }
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path().join("state"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["high-water-marks", "high-water-marks.json"]);
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
+    fn an_older_file_that_is_still_being_written_is_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let file = state.join("high-water-marks.json");
+        std::fs::write(&file, b"").unwrap();
+        let marks = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::fs::write(&file, br#"{"2026.06": 7}"#).unwrap();
+            });
+            HighWaterMarks::load(tmp.path()).unwrap()
+        });
+        assert_eq!(marks.mark(manifest("2026.06.0", 1).layer.line()), Some(7));
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
+    fn the_older_file_gets_back_a_mark_it_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.06.1", 7)).unwrap();
+        let file = tmp.path().join("state/high-water-marks.json");
+        std::fs::write(&file, b"{}").unwrap();
+        marks.advance(&manifest("2026.07.1", 5)).unwrap();
+        let old: BTreeMap<String, u64> =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            old,
+            BTreeMap::from([("2026.06".into(), 7), ("2026.07".into(), 5)])
+        );
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_that_exists_is_not_opened_for_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.07.1", 5)).unwrap();
+        let entry = tmp.path().join("state/high-water-marks/2026.07-5");
+        std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o444)).unwrap();
+        marks.advance(&manifest("2026.07.1", 5)).unwrap();
     }
 
     // rivet: verifies REQ-ROLLBACK-001

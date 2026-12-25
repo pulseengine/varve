@@ -65,6 +65,20 @@ fn put_layer_full(
     crates: &[(&str, &str, Vec<u8>)],
     includes: &[(&str, &str, &str)],
 ) -> (String, Vec<(String, String)>) {
+    put_layer_counted(registry, sk, layer, 1, channel, tools, crates, includes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn put_layer_counted(
+    registry: &Path,
+    sk: &[u8],
+    layer: &str,
+    counter: u64,
+    channel: &str,
+    tools: &[(&str, Vec<u8>, &str)],
+    crates: &[(&str, &str, Vec<u8>)],
+    includes: &[(&str, &str, &str)],
+) -> (String, Vec<(String, String)>) {
     let host = varve_core::host_platform();
     let mut entries = Vec::new();
     let mut blobs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -106,7 +120,7 @@ fn put_layer_full(
     }
     let line = &layer[..layer.rfind('.').unwrap()];
     let payload = format!(
-        r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","artifactType":"application/vnd.pulseengine.varve.layer.v1+json","annotations":{{"eu.pulseengine.varve.layer":"{layer}","eu.pulseengine.varve.line":"{line}","eu.pulseengine.varve.channel":"{channel}","eu.pulseengine.varve.counter":"1","org.opencontainers.image.created":"2026-11-01T00:00:00Z"}},"manifests":[{}]}}"#,
+        r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","artifactType":"application/vnd.pulseengine.varve.layer.v1+json","annotations":{{"eu.pulseengine.varve.layer":"{layer}","eu.pulseengine.varve.line":"{line}","eu.pulseengine.varve.channel":"{channel}","eu.pulseengine.varve.counter":"{counter}","org.opencontainers.image.created":"2026-11-01T00:00:00Z"}},"manifests":[{}]}}"#,
         entries.join(",")
     );
     let digest = varve_core::manifest_digest(payload.as_bytes());
@@ -965,6 +979,66 @@ fn one_install_with_an_include_and_an_override_records_every_line() {
     let mut lines = vec!["2026.07", "2026.10", older_line];
     lines.sort();
     assert_eq!(marks.keys().map(String::as_str).collect::<Vec<_>>(), lines);
+}
+
+// rivet: verifies REQ-INSTALLVERIFY-001
+#[test]
+fn install_refuses_whatever_verify_would_refuse_in_one_toolchain() {
+    // Three layers of ONE line in one install, all new to the machine. The
+    // newer one arrives before or after the older one, which is the pin's
+    // override in the first two cases and the pinned layer in the third.
+    for case in ["before", "after", "pinned"] {
+        let w = world();
+        let put = |layer: &str, counter, tool: &str, includes: &[(&str, &str, &str)]| {
+            put_layer_counted(
+                &w.registry,
+                &w.sk,
+                layer,
+                counter,
+                "qualified",
+                &[(tool, script(&format!("{tool}-{layer}")), "")],
+                &[],
+                includes,
+            )
+            .0
+        };
+        let newer = put("2026.09.5", 9, "helper", &[]);
+        let include = [(newer.as_str(), "2026.09.5", "acme")];
+        let toolchain = match case {
+            "pinned" => {
+                put("2026.09.1", 4, "synth", &include);
+                "layer = \"2026.09.1\"\n".to_string()
+            }
+            _ => {
+                let (pin_has, older_has): (&[_], &[_]) = match case {
+                    "before" => (&include, &[]),
+                    _ => (&[], &include),
+                };
+                put("2026.10.2", 3, "synth", pin_has);
+                let older = put("2026.09.1", 4, "synth", older_has);
+                format!(
+                    "layer = \"2026.10.2\"\n[toolchain.override.synth]\n\
+                     layer = \"2026.09.1\"\ndigest = \"{older}\"\n"
+                )
+            }
+        };
+        std::fs::write(
+            w.project.join("varve.toml"),
+            format!(
+                "manifest-version = 1\n[toolchain]\nrealm = \"acme\"\n\
+                 channel = \"qualified\"\n{toolchain}"
+            ),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let a = varve(&w).arg("install").assert();
+            let (out, err) = (stdout(&a), stderr(&a));
+            assert_eq!(a.get_output().status.code(), Some(1), "{case}: {out}{err}");
+            assert!(err.contains("counter 4"), "{case}: {err}");
+            assert!(err.contains("high-water mark is 9"), "{case}: {err}");
+            assert!(!out.contains("installed layer 2026.10.2"), "{case}: {out}");
+        }
+    }
 }
 
 // rivet: verifies REQ-OVERRIDE-001

@@ -6693,28 +6693,6 @@ fn install(
             varve_core::overrides::env_value(&resolved.recorded_overrides())
         );
     }
-    println!(
-        "installed layer {} (counter {}) {}",
-        outcome.layer, outcome.counter, outcome.digest
-    );
-    // REQ-ROLLBACK-002: going past the machine's mark is a decision, and a
-    // decision that is not said out loud is indistinguishable from a bug.
-    if let Some(consent) = &outcome.digest_consent {
-        println!("{}", consent.note());
-    }
-    if composed_count > 0 {
-        println!(
-            "  composes {composed_count} installed layer(s), transitively — `varve verify` \
-             checks each against its own realm's trust root"
-        );
-    }
-    if override_composed > 0 {
-        println!(
-            "  the override layer(s) compose {override_composed} further installed layer(s), \
-             transitively — fetched from the realm each include names"
-        );
-    }
-
     // Auto-cache a baseline line-status the source carries beside the layer
     // (DD-008, REQ-STATUS-DIST-001), so `varve status` works with zero extra
     // steps after any install — a local oci-layout OR a registry (oci://)
@@ -6761,6 +6739,43 @@ fn install(
                  it could not: {why}"
             );
         }
+    }
+    // The verdict `verify` will give on the marks, asked before success is
+    // claimed: a layer fetched later in this install, or another install, may
+    // have moved a line past one accepted earlier (REQ-INSTALLVERIFY-001).
+    // After the line-status is cached, because consent is read from it.
+    let installed = |digest: &str| -> anyhow::Result<varve_core::InstalledLayer> {
+        store
+            .get(digest)?
+            .with_context(|| format!("layer {digest} is not in the store it was installed into"))
+    };
+    let pinned = installed(&outcome.digest)?;
+    let overriding = pin
+        .overrides
+        .iter()
+        .map(|o| Ok((o.tool.as_str(), installed(&o.digest)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    refuse_below_marks(&ctx, store, &pinned, &overriding)?;
+    println!(
+        "installed layer {} (counter {}) {}",
+        outcome.layer, outcome.counter, outcome.digest
+    );
+    // REQ-ROLLBACK-002: going past the machine's mark is a decision, and a
+    // decision that is not said out loud is indistinguishable from a bug.
+    if let Some(consent) = &outcome.digest_consent {
+        println!("{}", consent.note());
+    }
+    if composed_count > 0 {
+        println!(
+            "  composes {composed_count} installed layer(s), transitively — `varve verify` \
+             checks each against its own realm's trust root"
+        );
+    }
+    if override_composed > 0 {
+        println!(
+            "  the override layer(s) compose {override_composed} further installed layer(s), \
+             transitively — fetched from the realm each include names"
+        );
     }
     Ok(())
 }
@@ -7083,7 +7098,28 @@ fn verify_every_partition(ctx: &ProjectCtx, timing: bool) -> anyhow::Result<()> 
 /// switch off (the REQ-SHADOW-001 lesson).
 fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
     let resolved = varve_core::resolve(&ctx.pin, store)?;
-    let payload = std::fs::read(resolved.layer.root.join("layer.json"))?;
+    let overriding: Vec<_> = resolved
+        .overrides
+        .iter()
+        .map(|o| (o.tool.as_str(), o.layer.clone()))
+        .collect();
+    if let Some(note) = refuse_below_marks(ctx, store, &resolved.layer, &overriding)? {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// The refusal itself, for `verify` and for the end of `install`, so that the
+/// two cannot differ (REQ-INSTALLVERIFY-001). Returns what to say when the pin's
+/// digest consents to a layer below the mark.
+fn refuse_below_marks(
+    ctx: &ProjectCtx,
+    store: &Store,
+    pinned: &varve_core::InstalledLayer,
+    overriding: &[(&str, varve_core::InstalledLayer)],
+) -> anyhow::Result<Option<String>> {
+    let mut note = None;
+    let payload = std::fs::read(pinned.root.join("layer.json"))?;
     let manifest = varve_core::LayerManifest::parse(&payload)?;
     let marks = varve_core::HighWaterMarks::load(store.root())?;
     if let varve_core::RollbackVerdict::Rollback {
@@ -7124,24 +7160,23 @@ fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
             bail!(
                 "the layer verifies, but the pin resolves to a STALE layer: {} presents counter \
                  {presented} while the {line} line's high-water mark is {high_water}. A \
-                 validly-signed older layer is exactly what anti-rollback exists to refuse — \
-                 `install` would have refused this. {why} Move the pin forward, or if you are \
+                 validly-signed older layer is exactly what anti-rollback exists to refuse. \
+                 {why} Move the pin forward, or if you are \
                  deliberately going back, see `varve docs recovery`.",
                 manifest.layer
             );
         }
-        println!(
+        note = Some(format!(
             "  note: {} is below this machine's anti-rollback mark ({presented} < {high_water} \
              on line {line}); accepted because the pin selects it by digest and the line's \
              cached, signed line-status reports it supported and not yanked.",
             manifest.layer
-        );
+        ));
     }
     // An override's layer was installed the way an include is: its digest is
-    // not consent to go below the mark (DD-043 (2)), so verify refuses what
-    // install would have refused.
-    for o in &resolved.overrides {
-        let payload = std::fs::read(o.layer.root.join("layer.json"))?;
+    // not consent to go below the mark (DD-043 (2)), so both refuse it.
+    for (tool, layer) in overriding {
+        let payload = std::fs::read(layer.root.join("layer.json"))?;
         let manifest = varve_core::LayerManifest::parse(&payload)?;
         if let varve_core::RollbackVerdict::Rollback {
             line,
@@ -7150,15 +7185,14 @@ fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
         } = marks.check(&manifest)
         {
             bail!(
-                "override {}: layer {} presents counter {presented} while the {line} line's \
+                "override {tool}: layer {} presents counter {presented} while the {line} line's \
                  high-water mark is {high_water} — a validly-signed older layer is what \
-                 anti-rollback exists to refuse, and `install` would have refused it",
-                o.tool,
-                o.layer.layer
+                 anti-rollback exists to refuse",
+                layer.layer
             );
         }
     }
-    Ok(())
+    Ok(note)
 }
 
 /// Report the attestations a verified layer carries (REQ-ATTEST-002): what
