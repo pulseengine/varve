@@ -14,6 +14,19 @@
   **It covers only whether the tools are identical.** It does NOT check whether
   a layer was withdrawn or has known problems, and every run says so.
 
+### Changed
+
+- **`varve status` says what a known problem is** (REQ-KPSHOW-001). It used to
+  print only how many there are. It now lists id, severity, title, condition,
+  workaround and mitigation, most severe first, and `--json` carries them as
+  `problems`. The line with the count reads differently, and with none it says
+  "none found in the data on this machine from" a date. The exit code does not
+  change. An empty workaround no longer counts as one.
+- `varve status | grep -q …` no longer ends in exit 101 when the reader closes
+  the pipe early.
+- `varve sign-status` warns about a line of a known problem that would run into
+  the next one where lines are joined.
+
 ### Internal
 
 - The five required fuzz checks share one build (REQ-FUZZBUILD-001). Each

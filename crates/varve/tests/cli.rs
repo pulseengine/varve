@@ -2330,7 +2330,8 @@ fn an_attached_baseline_makes_status_work_after_an_offline_install() {
         .assert()
         .code(3)
         .stdout(
-            predicate::str::contains("YANKED").and(predicate::str::contains("1 known problem")),
+            predicate::str::contains("YANKED")
+                .and(predicate::str::contains("known problems found: 1, 1 with")),
         );
 }
 
@@ -3162,7 +3163,7 @@ fn status_reports_yank_and_known_problems_from_attached_evidence() {
         .stdout(
             predicate::str::contains("YANKED")
                 .and(predicate::str::contains("CVE-2026-0001"))
-                .and(predicate::str::contains("1 known problem"))
+                .and(predicate::str::contains("known problems found: 1, 1 with"))
                 .and(predicate::str::contains("2028-07-31")),
         );
 

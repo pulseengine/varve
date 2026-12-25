@@ -571,6 +571,9 @@ enum Cmd {
     /// EXITS 3 WHEN THE PINNED LAYER IS YANKED — a signed yank exists to stop a
     /// build, so a pipeline gates on the exit code and never on stdout. See `varve
     /// docs exit-codes`.
+    ///
+    /// Known problems are listed, most severe first. They do not change the
+    /// exit code.
     Status {
         /// Ingest a status envelope first: verify, cache (monotonic), then
         /// report. Without it, report from the local cache.
@@ -1648,6 +1651,30 @@ fn sign_sums(
 /// is not a gate. The report itself is unchanged and still goes to stdout, so a
 /// script that only reads output keeps working; a script that checks `$?` now
 /// gets the answer.
+/// `println!` into a string: a report is printed in one piece at its end.
+macro_rules! outln {
+    ($out:expr, $($text:tt)*) => {{
+        use std::fmt::Write as _;
+        writeln!($out, $($text)*).expect("a string takes text")
+    }};
+}
+
+/// Print a whole report. A reader that has seen enough and closed the pipe
+/// (`varve status | grep -q YANKED`) changes nothing about the answer.
+fn print_whole(text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(e).context("cannot write the report")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn status(
     store: &Store,
     from_file: Option<&std::path::Path>,
@@ -1673,9 +1700,12 @@ fn status(
         cache.update(&line, &envelope, &doc)?;
     }
 
-    let Some(doc) = cache.load(&line, &trust)? else {
+    let cached = cache
+        .load(&line, &trust)
+        .with_context(|| format!("withdrawn layers and known problems of line {line}: unknown"))?;
+    let Some(doc) = cached else {
         bail!(
-            "no line-status document cached for line {line}.\n\
+            "withdrawn layers and known problems: unknown, no line-status document cached for line {line}.\n\
              \n\
              Line-status carries the support window, known problems, and yank state \
              for the line. `varve install` caches it automatically when the installed \
@@ -1710,8 +1740,10 @@ fn status(
             digest: o.digest.clone(),
         })
         .collect();
+    let mut out = String::new();
     if json {
-        println!(
+        outln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "command": "status",
@@ -1734,6 +1766,21 @@ fn status(
                 "support_standing": support_standing_json(verdict.support_until.as_deref()),
                 "known_problems": verdict.problems_total,
                 "known_problems_with_workaround": verdict.problems_with_workaround,
+                // REQ-KPSHOW-001: the count says a layer has a problem; only
+                // the text says whether it is the reader's. Every key is
+                // always present, null where the document says nothing. The
+                // text is the document's, line breaks included.
+                "problems": verdict.problems.iter().map(|kp| serde_json::json!({
+                    "id": kp.id,
+                    "title": kp.title,
+                    "severity": kp.severity_name(),
+                    "detection": kp.detection,
+                    "workaround": kp.workaround,
+                    "mitigation": kp.mitigation,
+                })).collect::<Vec<_>>(),
+                // What the answer rests on: nothing found means nothing found
+                // in the document of this day.
+                "status_issued_at": doc.issued_at,
                 // REQ-PASSTHROUGH-001 clause 4: always present, so a script
                 // can tell "none allowed" from "this varve predates the field".
                 "ambient_tools": ambient.json,
@@ -1747,12 +1794,15 @@ fn status(
         );
     } else {
         if overrides.is_empty() {
-            println!(
+            outln!(
+                out,
                 "layer {} (line {line}, status document #{})",
-                pin.layer, doc.counter
+                pin.layer,
+                doc.counter
             );
         } else {
-            println!(
+            outln!(
+                out,
                 "MIXED toolchain {}: layer {} (line {line}, status document #{}) with \
                  overridden tools",
                 varve_core::overrides::identity(&pin.layer.to_string(), &overrides),
@@ -1760,36 +1810,54 @@ fn status(
                 doc.counter
             );
             for o in &overrides {
-                println!(
+                outln!(
+                    out,
                     "  override {}: from layer {} {} (this line-status does not cover it)",
-                    o.tool, o.layer, o.digest
+                    o.tool,
+                    o.layer,
+                    o.digest
                 );
             }
         }
         match &verdict.yanked_reason {
-            Some(reason) => println!("  YANKED: {reason}"),
-            None => println!("  not yanked"),
+            Some(reason) => outln!(out, "  YANKED: {}", varve_core::one_line(reason)),
+            None => outln!(out, "  not yanked"),
         }
         match &verdict.support_until {
             Some(until) => match varve_core::support::standing(until, &today_rfc3339()) {
-                Ok(st) => println!(
+                Ok(st) => outln!(
+                    out,
                     "  {}",
                     varve_core::support::advisory(&pin.layer.to_string(), until, st)
                 ),
                 // A window that will not parse is a defect in what was signed,
                 // and saying so beats printing it as though it meant something.
-                Err(e) => println!("  support window unusable: {e}"),
+                Err(e) => outln!(out, "  support window unusable: {e}"),
             },
-            None => println!("  no stated support window"),
+            None => outln!(out, "  no stated support window"),
         }
-        println!(
-            "  {} known problem(s) affect this layer, {} with workarounds",
-            verdict.problems_total, verdict.problems_with_workaround
-        );
+        let day = varve_core::one_line(&doc.issued_at);
+        if verdict.problems.is_empty() {
+            outln!(
+                out,
+                "  known problems: none found in the data on this machine from {day}"
+            );
+        } else {
+            outln!(
+                out,
+                "  known problems found: {}, {} with workarounds (data on this machine from {day})",
+                verdict.problems_total,
+                verdict.problems_with_workaround
+            );
+        }
+        for line in verdict.problems.iter().flat_map(|kp| kp.lines()) {
+            outln!(out, "    {line}");
+        }
         for line in ambient.lines {
-            println!("{line}");
+            outln!(out, "{line}");
         }
     }
+    print_whole(&out)?;
     // The verdict IS the exit code (REQ-CIGATE-001). Note it is not an error:
     // stderr stays empty and the report above is complete, because varve
     // answered the question correctly — the answer is just one that stops a
@@ -1997,6 +2065,15 @@ fn sign_status(
              <envelope>` if this realm publishes a signed line-index",
         ),
     };
+    for kp in &doc.known_problems {
+        for line in kp.open_ended_lines() {
+            eprintln!(
+                "warning: known problem '{}': a line does not end like a sentence, and a reader \
+                 that joins lines would run it into the next one: {line}",
+                varve_core::one_line(&kp.id)
+            );
+        }
+    }
     let (envelope, check) = doc.sign_against_with(&known, force, &signer)?;
     std::fs::write(out, envelope)
         .with_context(|| format!("cannot write envelope {}", out.display()))?;
