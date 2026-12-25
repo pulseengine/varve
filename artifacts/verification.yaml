@@ -422,6 +422,7 @@ artifacts:
       method: automated-test
       steps:
         - run: cargo test -p varve-producer --test mutants_gate
+        - run: cargo test -p varve-producer --test release_round
         - run: cargo test -p varve-producer --test pr_gates_cannot_be_switched_off
     links:
       - type: verifies

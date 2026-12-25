@@ -893,11 +893,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "event: $EVENT; shard result: $RESULT; detector code=$CODE"
-          # Two skips are meant, and no other. The first: the detector ran and classified the change
-          # as docs-only (code=false, never empty), so the shards were skipped
-          # by their `if:`. A failed detector leaves CODE empty and the shards
+          # Two skips are meant, and no other. A round started by hand is
+          # evidence for a tag, so it is never one of them. The first: on a
+          # pull request or in the merge queue, the detector ran and
+          # classified the change as docs-only (code=false, never empty), so
+          # the shards were skipped by their `if:`. A failed detector leaves CODE empty and the shards
           # run, so this cannot turn a failure into a pass.
-          if [ "$RESULT" = "skipped" ] && [ "$CODE" = "false" ]; then
+          if [ "$RESULT" = "skipped" ] && [ "$CODE" = "false" ] &&
+            { [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "merge_group" ]; }; then
             echo "docs-only change: no mutable source, shards skipped"
             exit 0
           fi

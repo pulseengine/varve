@@ -4304,11 +4304,15 @@ artifacts:
       repeated it. Clauses: (1) the full round shall run on every pull request
       that changes code and not again on the push to main; at most four shards
       run at once. (2) The required check shall pass without a round in exactly
-      two cases, each named in its log: a change of documents only, and a push
-      to main. (3) A round can be started by hand on any commit of a branch.
-      (4) Before a tag, the content of the commit to be tagged shall be the
-      content a complete green round ran on, compared by tree; if it is not, a
-      round runs on that commit first.
+      two cases, each named in its log: a change of documents only, on a pull
+      request or in the merge queue, and a push to main. (3) A round can be
+      started by hand on the newest commit of a branch, and is red if the
+      shards did not run. (4) Before anything of a release is built or
+      published, the content of the tagged commit shall be shown to be the
+      content one complete green round ran on, compared by tree. Other content,
+      a shard missing or not green, no pull request and no round by hand, a
+      rule of main that lets a pull request in that is not up to date, or no
+      answer from GitHub each stop the release.
     tags: [process]
     fields:
       priority: must

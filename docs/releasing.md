@@ -5,6 +5,13 @@
 The full mutation round runs on the pull request and not again on main. So a tag
 needs this comparison first. `C` is the full id of the commit to be tagged.
 
+```sh
+GH_REPO=pulseengine/varve tools/release/round-check.sh "$C"
+```
+
+`release.yml` and `publish-crates.yml` run the same script before they build or
+publish anything, and stop if it does not pass. The steps by hand:
+
 1. Main takes only pull requests that are up to date. This prints `true`:
 
    ```sh

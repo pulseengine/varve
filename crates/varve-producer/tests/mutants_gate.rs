@@ -51,7 +51,10 @@ fn exactly_two_skips_pass_without_a_round() {
                     .output()
                     .expect("bash runs");
                 let said = String::from_utf8_lossy(&out.stdout);
-                let docs_only = result == "skipped" && code == "false";
+                // A round started by hand is evidence for a tag: never a skip.
+                let docs_only = result == "skipped"
+                    && code == "false"
+                    && ["pull_request", "merge_group"].contains(&event);
                 let on_main = result == "skipped" && event == "push";
                 let green = out.status.success();
                 table += &format!("{event:18}{result:11}{code:7}{green}\n");
@@ -60,11 +63,7 @@ fn exactly_two_skips_pass_without_a_round() {
                 }
                 // Each skip that passes says which one it is.
                 assert_eq!(said.contains("docs-only change"), docs_only, "{said}");
-                assert_eq!(
-                    said.contains("not repeated on main"),
-                    on_main && !docs_only,
-                    "{said}"
-                );
+                assert_eq!(said.contains("not repeated on main"), on_main, "{said}");
             }
         }
     }

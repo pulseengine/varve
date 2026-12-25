@@ -54,6 +54,11 @@ jobs:
     name: Tag matches Cargo.toml version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # For the last step: the checks and the pull request of a commit.
+      checks: read
+      pull-requests: read
     outputs:
       # The commit the checks below passed on. A dry run builds this, never
       # inputs.ref again: a branch can move between two checkouts.
@@ -97,6 +102,13 @@ jobs:
             exit 1
           fi
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Every build job needs this one, so a refusal here builds nothing. In a
+      # dry run too: that is the time to learn that the round is missing.
+      - name: A full mutation round ran on this content (REQ-MUTATE-004)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: tools/release/round-check.sh "$(git rev-parse HEAD)"
 
   # ── Cross-platform binary builds ──────────────────────────────────────
   build-binaries:
