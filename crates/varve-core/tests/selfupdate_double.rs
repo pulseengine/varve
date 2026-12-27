@@ -7,7 +7,25 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use varve_core::update::{UpdateDecision, check_latest, perform, resolve_update};
+use varve_core::update::{UpdateDecision, UpdateError, UpdatePlan, check_latest, resolve_update};
+
+/// Held while a test writes a program and starts it. A start in another thread
+/// in between inherits the open file, and Linux then refuses to run it ("Text
+/// file busy"). `varve self-update` has no such other thread.
+fn my_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn perform(
+    plan: &UpdatePlan,
+    trust: &varve_core::keyroles::RealmTrust,
+    dest: &std::path::Path,
+) -> Result<String, UpdateError> {
+    let _turn = my_turn();
+    varve_core::update::perform(plan, trust, dest)
+}
 
 /// Serve a fake "latest release" API + asset downloads.
 fn serve(tag: &str, assets: BTreeMap<String, Vec<u8>>) -> String {
@@ -312,6 +330,7 @@ fn a_successor_that_does_not_start_replaces_nothing() {
 #[test]
 fn a_bare_name_means_this_directory_and_a_failure_leaves_nothing() {
     use varve_core::update::install_binary;
+    let _turn = my_turn();
     // The test's own directory: changing it would race with other tests.
     let name = "varve-bare-name-test";
     let here = std::env::current_dir().unwrap();
