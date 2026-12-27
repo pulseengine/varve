@@ -1,6 +1,82 @@
 # Changelog
 
-## Unreleased (v0.49.0)
+## v0.49.0
+
+*varve no longer forgets the highest layer it has accepted when installs overlap.
+A new check says whether several projects build with identical tools, and
+`varve status` says what each known problem is.*
+
+### Added
+
+- **Do several projects build with identical tools?** `varve
+  record-toolchain` writes down, inside a build, which binary each tool is at
+  that moment, and `varve compare-toolchains` compares those records (REQ-PINCHECK-001).
+  It fails for a tool downloaded beside the layer, for one taken from PATH and
+  for anything that could not be determined. A difference can be accepted with
+  a reason and an expiry date.
+
+  **It covers only whether the tools are identical.** It does NOT check whether
+  a layer was withdrawn or has known problems, and every run that gets past
+  its arguments says so.
+
+### Changed
+
+- **`varve status` says what a known problem is** (REQ-KPSHOW-001). It used to
+  print only how many there are. It now lists id, severity, title, condition,
+  workaround and mitigation, most severe first, and `--json` carries them as
+  `problems`. The line with the count reads differently, and with none it says
+  "none found in the data on this machine from" a date. The exit code does not
+  change. An empty workaround no longer counts as one.
+- `varve status` prints "not yanked in the data on this machine from" a date
+  instead of a bare "not yanked". It does not ask the registry, so that data
+  can be out of date.
+- `varve status | grep -q …` no longer ends in exit 101 when the reader closes
+  the pipe early.
+- `varve sign-status` warns about a line of a known problem that would run into
+  the next one where lines are joined.
+
+### Fixed
+
+- Two `varve install` runs at the same time keep each other's high-water marks,
+  and one install with an included layer and an override records all of them
+  (REQ-MARKSAPART-001). Each accepted counter is now an entry of its own under
+  `state/high-water-marks/`. `state/high-water-marks.json` is still read and
+  written, but it can lack a counter that only an entry holds, and older versions
+  do not read entries. **Once this version has installed in a folder, don't use an
+  older varve there again.** Lowering a mark by hand now takes both; see
+  `varve docs recovery`.
+- `varve install` no longer reports success for a layer that `varve verify`
+  refuses as below its line's high-water mark (REQ-INSTALLVERIFY-001). It
+  compared once, before fetching, so a newer layer of the line accepted
+  meanwhile, by another install or as an included layer or an override of the
+  same one, went unnoticed. Such an install now ends with exit code 1.
+
+  **This can stop a project that v0.48.5 installed.** (a) The pinned layer is
+  named without a digest, and an override or an included layer of the same line
+  is newer. The first install says `the layer verifies, but the pin resolves to a
+  STALE layer: … presents counter … while the … line's high-water mark is …`, a
+  repeated one `rollback refused: layer presents counter … but the … line's
+  high-water mark is …`. Pin the newer layer, or name the pinned one by digest;
+  that is accepted if the line's signed status supports it; that status can be
+  out of date. (b) An override is
+  older than an included layer of the same line. The message starts with
+  `override <tool>: layer …`. A digest does not help; move the override to a newer
+  layer.
+- The message about a damaged `state/high-water-marks.json` names the command
+  that leads out.
+
+### What may change for you
+
+- Several accounts sharing one folder: `state/high-water-marks.json` is now
+  replaced, not written in place, so it and the new `state/high-water-marks/` get
+  the permissions the installing account's umask gives. An account that cannot
+  write there gets `error: io error at …/state/high-water-marks…: Permission denied`
+  and exit code 1. With a closed `state` folder and an open file, v0.48.5 still
+  worked; this version stops. The layer may already be in the folder then, without
+  its counter: repair the permissions and install again. Give each account write access to the `state` folder and run
+  varve with a umask that lets the others in, 002 for a group, or give each account
+  a folder of its own with `VARVE_ROOT`. Everybody who can write to this folder can
+  also change what varve remembers.
 
 ### Internal
 

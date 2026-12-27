@@ -525,12 +525,16 @@ jobs:
             files: >-
               -f crates/varve-core/src/verify.rs
               -f crates/varve-core/src/pin.rs
-              -f crates/varve-core/src/resolve.rs
-              -f crates/varve-core/src/overrides.rs
               -f crates/varve-core/src/consumer.rs
               -f crates/varve-core/src/mutationscope.rs
               -f crates/varve-core/src/shellquote.rs
               -f crates/varve-core/src/net.rs
+          # SPLIT at v0.49.0: `trust` took 84 of its 90 minutes on #451. Which
+          # binary runs, and what an override changes about that, moves together.
+          - shard: varve-core (resolve)
+            files: >-
+              -f crates/varve-core/src/resolve.rs
+              -f crates/varve-core/src/overrides.rs
           # SPLIT AT v0.45.0, BEFORE it cancelled: after the install split this
           # shard still took 68 minutes of its 90 on #316, and key roles PRs 4
           # and 5 grow keyroles.rs and realm.rs. Who may sign what in a realm —
@@ -606,8 +610,12 @@ jobs:
           - shard: varve-core (lines)
             files: >-
               -f crates/varve-core/src/layerspec.rs
-              -f crates/varve-core/src/rollback.rs
               -f crates/varve-core/src/layer.rs
+          # SPLIT at v0.49.0: REQ-MARKSAPART-001 grew rollback.rs, and `lines`
+          # (263 mutants) was CANCELLED at 90:00 on #451.
+          - shard: varve-core (rollback)
+            files: >-
+              -f crates/varve-core/src/rollback.rs
           # SPLIT at v0.45.0 with `varve-core (install)` above: this shard took
           # 81 minutes on #314 and was CANCELLED at 90:00 on #315 once
           # REQ-MIRROR-002 grew mirror.rs and support.rs. Mirrors and the

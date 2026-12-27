@@ -378,6 +378,16 @@ const EMBEDDED_TOPICS: &[Topic] = &[
     ),
     topic!("docs", "docs — this documentation", "cmd-docs.md"),
     topic!(
+        "record-toolchain",
+        "record-toolchain — write down which binaries this build uses",
+        "cmd-record-toolchain.md"
+    ),
+    topic!(
+        "compare-toolchains",
+        "compare-toolchains — do several projects build with one toolchain?",
+        "cmd-compare-toolchains.md"
+    ),
+    topic!(
         "outdated",
         "outdated — is there a newer layer for this line?",
         "cmd-outdated.md"
@@ -1418,6 +1428,12 @@ mod tests {
                         varve_core::shimfallback::Allow::Nothing,
                         "a documented passthrough example must allow something"
                     );
+                    checked += 1;
+                }
+                "toml" if block.contains("[[exception]]") => {
+                    let read = varve_core::toolchain::parse_exceptions(&block)
+                        .expect("the documented exceptions must parse");
+                    assert!(!read.is_empty());
                     checked += 1;
                 }
                 "toml" if block.contains("[realm.") => {

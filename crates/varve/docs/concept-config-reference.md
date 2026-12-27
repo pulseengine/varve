@@ -345,10 +345,10 @@ Each is an object, not a string — `sign-status` rejects a bare string with
 |---|---|---|
 | `id` | yes | your identifier for the problem |
 | `title` | yes | one line |
-| `severity` | yes | free text; varve does not interpret it |
+| `severity` | yes | `low`, `medium`, `high` or `critical`; another word is accepted, shown as it is and listed first |
 | `affected` | yes | array of layer ids, e.g. `["2026.08.0"]` |
 | `workaround` | no | what a consumer can do today |
-| `detection` | no | how to tell whether you are hit |
+| `detection` | no | how to tell whether you are hit; with several lines, let each end like a sentence (`sign-status` warns otherwise) |
 | `mitigation` | no | where it is fixed |
 
 Unknown fields are refused, so a typo is an error rather than a silently

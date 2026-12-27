@@ -40,7 +40,7 @@ Shipped inside the binary deliberately: the reviewer who most needs this is ofte
   access to `$VARVE_ROOT` as equivalent to code execution, and keep the core on
   a filesystem where only the installing identity can write.
 - **`which`, `run` and the shims do not re-verify.** They resolve the pin and exec. Verification is a thing you run, not a thing that happens on every dispatch — the cost would be paid on every compiler invocation.
-- **Yank and support window are not part of the verdict.** A yanked layer verifies fine; `varve status` is where withdrawal lives, and it exits 0 today even when it prints YANKED.
+- **Yank and support window are not part of the verdict.** A yanked layer verifies fine; `varve status` is where withdrawal lives, and it exits 3 when the document on this machine says YANKED. That document can be out of date.
 - **Anti-rollback is enforced at install *and* at verify** (varve#76: `verify`
   used to pass a pin edited back to an already-installed older layer, exit 0,
   while the docs told you to run it as the CI gate). It rests on local state

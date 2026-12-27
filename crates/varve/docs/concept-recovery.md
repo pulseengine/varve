@@ -40,8 +40,15 @@ high-water mark is 5 — a stale, validly-signed layer cannot be passed off as c
 Three things follow, all observed:
 
 - **Deleting the layer directory does not help.** The mark lives in
-  `state/high-water-marks.json` and outlives the layer, deliberately — that is
+  `state/high-water-marks/` and outlives the layer, deliberately — that is
   what stops an attacker from clearing the way for a stale layer by deleting one.
+  Each counter the machine accepted is an empty file there, named
+  `<line>-<counter>`. The highest one is the mark. `state/high-water-marks.json`
+  is the file of versions before v0.49.0. It is still read and written, and where
+  the two differ the higher number counts. Once v0.49.0 or later has installed in
+  a folder, don't use an older varve there again: it doesn't read the folder of
+  entries, so it can accept a layer that was refused, and it writes back the whole
+  file as it read it.
 - **The damaged layer stays executable.** `verify` reports the tampered payload
   (`does not match its signed digest … its bytes were altered`, exit 1), but
   `varve run -- <tool>` runs it and `varve which <tool>` prints its path and
@@ -63,14 +70,15 @@ The real recovery, in order of preference:
 
    ```sh
    rm -rf "$VARVE_ROOT/core/sha256-<digest>"
+   # move every state/high-water-marks/2026.12-<n> with n above 1 out of the folder
    # edit state/high-water-marks.json: "2026.12": 5  ->  1
    varve install --from ./layout-2026.12.0
    varve verify
-   # then restore "2026.12": 5
+   # then move the files back
    ```
 
    Lowering the mark is exactly the edit an attacker would make, and it does not
-   restore itself: after the install above the file still reads `1`, so the
+   restore itself: after the install above the mark is still `1`, so the
    rollback window stays open until you close it. Do this on a machine you
    control and finish the job.
 3. **`rm -rf $VARVE_ROOT`** and install the head of the line — see "Starting
@@ -120,11 +128,15 @@ There is no `--force`. If the newer layer is genuinely bad, the correct fix is
 counter. Going backwards means editing local state by hand —
 
 ```sh
-$VARVE_ROOT/state/high-water-marks.json                     # no realm in the pin
-$VARVE_ROOT/realms/<fingerprint>/state/high-water-marks.json # realm-pinned
+# no realm in the pin
+$VARVE_ROOT/state/high-water-marks/
+$VARVE_ROOT/state/high-water-marks.json
+# realm-pinned
+$VARVE_ROOT/realms/<fingerprint>/state/high-water-marks/
+$VARVE_ROOT/realms/<fingerprint>/state/high-water-marks.json
 ```
 
-— which is exactly the file an attacker would edit to serve you a stale
+— which is exactly what an attacker would edit to serve you a stale
 toolchain. Do it knowingly, on a machine you control, and put it back.
 
 ## Removing a layer, and reclaiming disk

@@ -566,11 +566,16 @@ enum Cmd {
     },
     /// Show support window, yanks and known problems.
     ///
-    /// For the pinned layer, from the newest verified line-status document.
+    /// For the pinned layer, from the newest verified line-status document on
+    /// this machine. It does not ask the registry, so the data can be out of
+    /// date; every answer names its date.
     ///
     /// EXITS 3 WHEN THE PINNED LAYER IS YANKED — a signed yank exists to stop a
     /// build, so a pipeline gates on the exit code and never on stdout. See `varve
     /// docs exit-codes`.
+    ///
+    /// Known problems are listed, most severe first. They do not change the
+    /// exit code.
     Status {
         /// Ingest a status envelope first: verify, cache (monotonic), then
         /// report. Without it, report from the local cache.
@@ -580,6 +585,48 @@ enum Cmd {
         /// verdict; this carries the detail.
         #[arg(long)]
         json: bool,
+    },
+    /// Write down which binary this build uses for each tool.
+    ///
+    /// Run it in the job that runs the tools, with that job's PATH. The file
+    /// goes to `varve compare-toolchains`. It looks once: run it right before
+    /// the tools. It records facts and judges none, so
+    /// it exits 0 also for a tool that is not the layer's.
+    RecordToolchain {
+        /// The project's name, as the comparison will ask for it.
+        #[arg(long)]
+        project: String,
+        /// A tool, or NAME=PATH where the build runs it by path. Repeatable.
+        #[arg(long = "tool", value_name = "NAME[=PATH]", required = true)]
+        tools: Vec<String>,
+        /// Where to write the record.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+    },
+    /// Do several projects build with one identical toolchain?
+    ///
+    /// Compares the binaries their builds recorded, by hash. Exits 1 when one
+    /// differs, is not the layer's, or could not be determined. Does not check
+    /// whether a layer was withdrawn or has known problems.
+    CompareToolchains {
+        /// A project that must be in the comparison. Repeatable.
+        #[arg(long = "project", value_name = "NAME", required = true)]
+        projects: Vec<String>,
+        /// A tool every project must have recorded. Repeatable.
+        #[arg(long = "tool", value_name = "NAME", required = true)]
+        tools: Vec<String>,
+        /// Accepted differences, each with a reason and an expiry date.
+        #[arg(long, value_name = "FILE")]
+        exceptions: Option<PathBuf>,
+        /// Refuse a record older than this.
+        #[arg(long, value_name = "DAYS", default_value_t = 14)]
+        max_age_days: i64,
+        /// Machine-readable report on stdout.
+        #[arg(long)]
+        json: bool,
+        /// The records.
+        #[arg(value_name = "RECORD", required = true)]
+        records: Vec<PathBuf>,
     },
     /// (CI) Sign a statement tying an attestation to a layer.
     ///
@@ -1113,6 +1160,27 @@ fn run() -> anyhow::Result<Outcome> {
         Cmd::Sbom { layer, format, out } => {
             sbom_cmd(&store, layer.as_deref(), &format, out.as_deref())
         }
+        Cmd::RecordToolchain {
+            project,
+            tools,
+            out,
+        } => record_toolchain(&store, &project, &tools, &out),
+        Cmd::CompareToolchains {
+            projects,
+            tools,
+            exceptions,
+            max_age_days,
+            json,
+            records,
+        } => {
+            let demand = varve_core::toolchain::Demand {
+                projects: &projects,
+                tools: &tools,
+                today: &today_rfc3339().chars().take(10).collect::<String>(),
+                max_age_days,
+            };
+            compare_toolchains(&records, &demand, exceptions.as_deref(), json)
+        }
         Cmd::Status { from_file, json } => {
             status(&store, from_file.as_deref(), json).map(|o| outcome = o)
         }
@@ -1586,6 +1654,30 @@ fn sign_sums(
 /// is not a gate. The report itself is unchanged and still goes to stdout, so a
 /// script that only reads output keeps working; a script that checks `$?` now
 /// gets the answer.
+/// `println!` into a string: a report is printed in one piece at its end.
+macro_rules! outln {
+    ($out:expr, $($text:tt)*) => {{
+        use std::fmt::Write as _;
+        writeln!($out, $($text)*).expect("a string takes text")
+    }};
+}
+
+/// Print a whole report. A reader that has seen enough and closed the pipe
+/// (`varve status | grep -q YANKED`) changes nothing about the answer.
+fn print_whole(text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(e).context("cannot write the report")
+        }
+        _ => Ok(()),
+    }
+}
+
 fn status(
     store: &Store,
     from_file: Option<&std::path::Path>,
@@ -1611,9 +1703,12 @@ fn status(
         cache.update(&line, &envelope, &doc)?;
     }
 
-    let Some(doc) = cache.load(&line, &trust)? else {
+    let cached = cache
+        .load(&line, &trust)
+        .with_context(|| format!("withdrawn layers and known problems of line {line}: unknown"))?;
+    let Some(doc) = cached else {
         bail!(
-            "no line-status document cached for line {line}.\n\
+            "withdrawn layers and known problems: unknown, no line-status document cached for line {line}.\n\
              \n\
              Line-status carries the support window, known problems, and yank state \
              for the line. `varve install` caches it automatically when the installed \
@@ -1648,8 +1743,10 @@ fn status(
             digest: o.digest.clone(),
         })
         .collect();
+    let mut out = String::new();
     if json {
-        println!(
+        outln!(
+            out,
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "command": "status",
@@ -1672,6 +1769,21 @@ fn status(
                 "support_standing": support_standing_json(verdict.support_until.as_deref()),
                 "known_problems": verdict.problems_total,
                 "known_problems_with_workaround": verdict.problems_with_workaround,
+                // REQ-KPSHOW-001: the count says a layer has a problem; only
+                // the text says whether it is the reader's. Every key is
+                // always present, null where the document says nothing. The
+                // text is the document's, line breaks included.
+                "problems": verdict.problems.iter().map(|kp| serde_json::json!({
+                    "id": kp.id,
+                    "title": kp.title,
+                    "severity": kp.severity_name(),
+                    "detection": kp.detection,
+                    "workaround": kp.workaround,
+                    "mitigation": kp.mitigation,
+                })).collect::<Vec<_>>(),
+                // What the answer rests on: nothing found means nothing found
+                // in the document of this day.
+                "status_issued_at": doc.issued_at,
                 // REQ-PASSTHROUGH-001 clause 4: always present, so a script
                 // can tell "none allowed" from "this varve predates the field".
                 "ambient_tools": ambient.json,
@@ -1685,12 +1797,15 @@ fn status(
         );
     } else {
         if overrides.is_empty() {
-            println!(
+            outln!(
+                out,
                 "layer {} (line {line}, status document #{})",
-                pin.layer, doc.counter
+                pin.layer,
+                doc.counter
             );
         } else {
-            println!(
+            outln!(
+                out,
                 "MIXED toolchain {}: layer {} (line {line}, status document #{}) with \
                  overridden tools",
                 varve_core::overrides::identity(&pin.layer.to_string(), &overrides),
@@ -1698,36 +1813,62 @@ fn status(
                 doc.counter
             );
             for o in &overrides {
-                println!(
+                outln!(
+                    out,
                     "  override {}: from layer {} {} (this line-status does not cover it)",
-                    o.tool, o.layer, o.digest
+                    o.tool,
+                    o.layer,
+                    o.digest
                 );
             }
         }
+        let day = varve_core::one_line(&doc.issued_at);
         match &verdict.yanked_reason {
-            Some(reason) => println!("  YANKED: {reason}"),
-            None => println!("  not yanked"),
+            Some(reason) => outln!(out, "  YANKED: {}", varve_core::one_line(reason)),
+            None => outln!(out, "  not yanked in the data on this machine from {day}"),
         }
         match &verdict.support_until {
             Some(until) => match varve_core::support::standing(until, &today_rfc3339()) {
-                Ok(st) => println!(
+                Ok(st) => outln!(
+                    out,
                     "  {}",
-                    varve_core::support::advisory(&pin.layer.to_string(), until, st)
+                    varve_core::support::advisory(
+                        &pin.layer.to_string(),
+                        &varve_core::one_line(until),
+                        st
+                    )
                 ),
                 // A window that will not parse is a defect in what was signed,
                 // and saying so beats printing it as though it meant something.
-                Err(e) => println!("  support window unusable: {e}"),
+                Err(e) => outln!(
+                    out,
+                    "  support window unusable: {}",
+                    varve_core::one_line(&e.to_string())
+                ),
             },
-            None => println!("  no stated support window"),
+            None => outln!(out, "  no stated support window"),
         }
-        println!(
-            "  {} known problem(s) affect this layer, {} with workarounds",
-            verdict.problems_total, verdict.problems_with_workaround
-        );
+        if verdict.problems.is_empty() {
+            outln!(
+                out,
+                "  known problems: none found in the data on this machine from {day}"
+            );
+        } else {
+            outln!(
+                out,
+                "  known problems found: {}, {} with workarounds (data on this machine from {day})",
+                verdict.problems_total,
+                verdict.problems_with_workaround
+            );
+        }
+        for line in verdict.problems.iter().flat_map(|kp| kp.lines()) {
+            outln!(out, "    {line}");
+        }
         for line in ambient.lines {
-            println!("{line}");
+            outln!(out, "{line}");
         }
     }
+    print_whole(&out)?;
     // The verdict IS the exit code (REQ-CIGATE-001). Note it is not an error:
     // stderr stays empty and the report above is complete, because varve
     // answered the question correctly — the answer is just one that stops a
@@ -1935,6 +2076,15 @@ fn sign_status(
              <envelope>` if this realm publishes a signed line-index",
         ),
     };
+    for kp in &doc.known_problems {
+        for line in kp.open_ended_lines() {
+            eprintln!(
+                "warning: known problem '{}': a line does not end like a sentence, and a reader \
+                 that joins lines would run it into the next one: {line}",
+                varve_core::one_line(&kp.id)
+            );
+        }
+    }
     let (envelope, check) = doc.sign_against_with(&known, force, &signer)?;
     std::fs::write(out, envelope)
         .with_context(|| format!("cannot write envelope {}", out.display()))?;
@@ -6693,28 +6843,6 @@ fn install(
             varve_core::overrides::env_value(&resolved.recorded_overrides())
         );
     }
-    println!(
-        "installed layer {} (counter {}) {}",
-        outcome.layer, outcome.counter, outcome.digest
-    );
-    // REQ-ROLLBACK-002: going past the machine's mark is a decision, and a
-    // decision that is not said out loud is indistinguishable from a bug.
-    if let Some(consent) = &outcome.digest_consent {
-        println!("{}", consent.note());
-    }
-    if composed_count > 0 {
-        println!(
-            "  composes {composed_count} installed layer(s), transitively — `varve verify` \
-             checks each against its own realm's trust root"
-        );
-    }
-    if override_composed > 0 {
-        println!(
-            "  the override layer(s) compose {override_composed} further installed layer(s), \
-             transitively — fetched from the realm each include names"
-        );
-    }
-
     // Auto-cache a baseline line-status the source carries beside the layer
     // (DD-008, REQ-STATUS-DIST-001), so `varve status` works with zero extra
     // steps after any install — a local oci-layout OR a registry (oci://)
@@ -6761,6 +6889,45 @@ fn install(
                  it could not: {why}"
             );
         }
+    }
+    // The verdict `verify` will give on the marks, asked before success is
+    // claimed: a layer fetched later in this install, or another install, may
+    // have moved a line past one accepted earlier (REQ-INSTALLVERIFY-001).
+    // After the line-status is cached, because consent is read from it.
+    let installed = |digest: &str| -> anyhow::Result<varve_core::InstalledLayer> {
+        store
+            .get(digest)?
+            .with_context(|| format!("layer {digest} is not in the store it was installed into"))
+    };
+    let pinned = installed(&outcome.digest)?;
+    let overriding = pin
+        .overrides
+        .iter()
+        .map(|o| Ok((o.tool.as_str(), installed(&o.digest)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let below = refuse_below_marks(&ctx, store, &pinned, &overriding)?;
+    println!(
+        "installed layer {} (counter {}) {}",
+        outcome.layer, outcome.counter, outcome.digest
+    );
+    // REQ-ROLLBACK-002: going past the machine's mark is a decision, and a
+    // decision that is not said out loud is indistinguishable from a bug.
+    // `below` is the same decision when this install's own override moved the
+    // mark after the pinned layer was laid down.
+    if let Some(note) = outcome.digest_consent.as_ref().map(|c| c.note()).or(below) {
+        println!("{note}");
+    }
+    if composed_count > 0 {
+        println!(
+            "  composes {composed_count} installed layer(s), transitively — `varve verify` \
+             checks each against its own realm's trust root"
+        );
+    }
+    if override_composed > 0 {
+        println!(
+            "  the override layer(s) compose {override_composed} further installed layer(s), \
+             transitively — fetched from the realm each include names"
+        );
     }
     Ok(())
 }
@@ -7083,7 +7250,28 @@ fn verify_every_partition(ctx: &ProjectCtx, timing: bool) -> anyhow::Result<()> 
 /// switch off (the REQ-SHADOW-001 lesson).
 fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
     let resolved = varve_core::resolve(&ctx.pin, store)?;
-    let payload = std::fs::read(resolved.layer.root.join("layer.json"))?;
+    let overriding: Vec<_> = resolved
+        .overrides
+        .iter()
+        .map(|o| (o.tool.as_str(), o.layer.clone()))
+        .collect();
+    if let Some(note) = refuse_below_marks(ctx, store, &resolved.layer, &overriding)? {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+/// The refusal itself, for `verify` and for the end of `install`, so that the
+/// two cannot differ (REQ-INSTALLVERIFY-001). Returns what to say when the pin's
+/// digest consents to a layer below the mark.
+fn refuse_below_marks(
+    ctx: &ProjectCtx,
+    store: &Store,
+    pinned: &varve_core::InstalledLayer,
+    overriding: &[(&str, varve_core::InstalledLayer)],
+) -> anyhow::Result<Option<String>> {
+    let mut note = None;
+    let payload = std::fs::read(pinned.root.join("layer.json"))?;
     let manifest = varve_core::LayerManifest::parse(&payload)?;
     let marks = varve_core::HighWaterMarks::load(store.root())?;
     if let varve_core::RollbackVerdict::Rollback {
@@ -7124,24 +7312,23 @@ fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
             bail!(
                 "the layer verifies, but the pin resolves to a STALE layer: {} presents counter \
                  {presented} while the {line} line's high-water mark is {high_water}. A \
-                 validly-signed older layer is exactly what anti-rollback exists to refuse — \
-                 `install` would have refused this. {why} Move the pin forward, or if you are \
+                 validly-signed older layer is exactly what anti-rollback exists to refuse. \
+                 {why} Move the pin forward, or if you are \
                  deliberately going back, see `varve docs recovery`.",
                 manifest.layer
             );
         }
-        println!(
+        note = Some(format!(
             "  note: {} is below this machine's anti-rollback mark ({presented} < {high_water} \
              on line {line}); accepted because the pin selects it by digest and the line's \
              cached, signed line-status reports it supported and not yanked.",
             manifest.layer
-        );
+        ));
     }
     // An override's layer was installed the way an include is: its digest is
-    // not consent to go below the mark (DD-043 (2)), so verify refuses what
-    // install would have refused.
-    for o in &resolved.overrides {
-        let payload = std::fs::read(o.layer.root.join("layer.json"))?;
+    // not consent to go below the mark (DD-043 (2)), so both refuse it.
+    for (tool, layer) in overriding {
+        let payload = std::fs::read(layer.root.join("layer.json"))?;
         let manifest = varve_core::LayerManifest::parse(&payload)?;
         if let varve_core::RollbackVerdict::Rollback {
             line,
@@ -7150,15 +7337,14 @@ fn verify_no_rollback(ctx: &ProjectCtx, store: &Store) -> anyhow::Result<()> {
         } = marks.check(&manifest)
         {
             bail!(
-                "override {}: layer {} presents counter {presented} while the {line} line's \
+                "override {tool}: layer {} presents counter {presented} while the {line} line's \
                  high-water mark is {high_water} — a validly-signed older layer is what \
-                 anti-rollback exists to refuse, and `install` would have refused it",
-                o.tool,
-                o.layer.layer
+                 anti-rollback exists to refuse",
+                layer.layer
             );
         }
     }
-    Ok(())
+    Ok(note)
 }
 
 /// Report the attestations a verified layer carries (REQ-ATTEST-002): what
@@ -7748,6 +7934,464 @@ fn load_pin() -> anyhow::Result<(Pin, PathBuf)> {
     let pin =
         Pin::load(&path).with_context(|| format!("cannot load the pin {}", path.display()))?;
     Ok((pin, root))
+}
+
+/// `varve record-toolchain` (REQ-PINCHECK-001).
+fn record_toolchain(
+    store: &Store,
+    project: &str,
+    tools: &[String],
+    out: &std::path::Path,
+) -> anyhow::Result<()> {
+    let answer = write_record(store, project, tools, out);
+    // Said also when no record could be written.
+    println!("{}", varve_core::toolchain::not_checked_line());
+    answer
+}
+
+fn write_record(
+    store: &Store,
+    project: &str,
+    tools: &[String],
+    out: &std::path::Path,
+) -> anyhow::Result<()> {
+    use varve_core::toolchain::{FORMAT, NOT_CHECKED, Record};
+    let ctx = dispatch_ctx(store)?;
+    let resolved = resolve(&ctx.pin, &ctx.store)?;
+    vouch_for_resolved(&ctx, &resolved)?;
+    let mut used = Vec::new();
+    for spec in tools {
+        let (name, path) = match spec.split_once('=') {
+            Some((name, path)) => (name, Some(path)),
+            None => (spec.as_str(), None),
+        };
+        if name.is_empty() || name.contains('/') {
+            bail!("--tool {spec}: give the name the build uses, such as `loom` or `loom=PATH`");
+        }
+        let theirs = signed_source(&ctx, &resolved, name);
+        used.push(used_tool(&ctx, &resolved, name, path, theirs));
+    }
+    let names: Vec<String> = used.iter().map(|t| t.tool.clone()).collect();
+    let search = outside_installs(&ctx.root, &names);
+    let record = Record {
+        format: FORMAT,
+        project: project.to_string(),
+        commit: git_in(&ctx.root, &["rev-parse", "HEAD"])
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string()),
+        recorded_on: today_rfc3339().chars().take(10).collect(),
+        platform: varve_core::host_platform(),
+        layer: resolved.layer.layer.to_string(),
+        layer_digest: resolved.layer.digest.clone(),
+        tools: used,
+        search_error: search.as_ref().err().cloned(),
+        outside_installs: search.ok(),
+        not_checked: NOT_CHECKED.iter().map(|s| s.to_string()).collect(),
+    };
+    let text = serde_json::to_string_pretty(&record).expect("a record serialises") + "\n";
+    std::fs::write(out, text).with_context(|| format!("cannot write {}", out.display()))?;
+    print!("{}", describe_record(&record));
+    print!("{}", describe_rest(&record));
+    println!("recorded in {}", out.display());
+    Ok(())
+}
+
+/// The trust that vouches for a layer of `realm`: the pin's own, or that of
+/// the realm a composition names.
+fn trust_for(ctx: &ProjectCtx, realm: &str) -> Option<varve_core::keyroles::RealmTrust> {
+    match ctx.realm.as_ref().filter(|r| r.name != realm) {
+        Some(_) => realm_trusts(&ctx.root).ok()?.remove(realm),
+        None => ctx_trust(ctx).ok(),
+    }
+}
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr);
+        Err(why.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
+/// The repository's build files that fetch a tool themselves, or why they
+/// could not be searched, which the comparison counts as a failure.
+fn outside_installs(
+    root: &std::path::Path,
+    tools: &[String],
+) -> Result<Vec<varve_core::toolchain::OutsideInstall>, String> {
+    // The whole repository: a pin in a subdirectory shares its workflows.
+    let top = git_in(root, &["rev-parse", "--show-toplevel"])?;
+    // Paths are bytes: one read as text and changed on the way is a file that
+    // "is not there".
+    let path_of = |bytes: &[u8]| {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    };
+    let top = path_of(top.strip_suffix(b"\n").unwrap_or(&top));
+    let mut found = Vec::new();
+    // Each entry reads `<mode> <object> <stage>\t<path>`.
+    let listing = git_in(&top, &["ls-files", "--stage", "-z"])?;
+    for entry in listing.split(|b| *b == 0).filter(|f| !f.is_empty()) {
+        let odd = || "git lists its files in an unknown form".to_string();
+        let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(odd)?;
+        let (about, file) = (String::from_utf8_lossy(&entry[..tab]), &entry[tab + 1..]);
+        let path = top.join(path_of(file));
+        let file = String::from_utf8_lossy(file);
+        // A submodule or a link to a directory holds no lines of its own.
+        if about.starts_with("160000 ") || path.is_dir() {
+            continue;
+        }
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            // Tracked and not there, as in a sparse checkout: the job that runs
+            // it has it all the same, so it is read from git. The name decides
+            // whether it is worth asking for.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !varve_core::toolchain::is_build_file(&file, "#!") {
+                    continue;
+                }
+                let object = about.split(' ').nth(1).ok_or_else(odd)?;
+                let bytes = git_in(&top, &["cat-file", "blob", object])
+                    .map_err(|e| format!("{file}: {e}"))?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+            Err(e) => return Err(format!("{file}: {e}")),
+        };
+        if varve_core::toolchain::is_build_file(&file, &text) {
+            found.extend(varve_core::toolchain::outside_installs(&file, &text, tools));
+        }
+    }
+    Ok(found)
+}
+
+/// Which file runs when the build says `name`, and whether a verified layer
+/// signed those bytes for that tool.
+fn used_tool(
+    ctx: &ProjectCtx,
+    resolved: &varve_core::Resolved,
+    name: &str,
+    given: Option<&str>,
+    theirs: Option<SignedTool>,
+) -> varve_core::toolchain::UsedTool {
+    let mut used = varve_core::toolchain::UsedTool {
+        tool: name.to_string(),
+        path: None,
+        sha256: None,
+        version: None,
+        from: None,
+        undetermined: None,
+    };
+    let pinned = dispatch_target(resolved, name).map(|(_, path)| path.to_path_buf());
+    let found = match given {
+        Some(path) => Some(PathBuf::from(path)),
+        None => varve_core::shadow::resolve_in(std::env::var_os("PATH").as_deref(), name),
+    };
+    // Not on PATH at all: `varve run` is the only way the build can reach it.
+    let path = match found {
+        Some(path) if !is_shim_for(ctx, &path, name, pinned.as_deref()) => path,
+        _ => match &pinned {
+            Some(path) => path.clone(),
+            None => {
+                used.undetermined = Some("it is neither on PATH nor in the pinned layer".into());
+                return used;
+            }
+        },
+    };
+    let read = std::fs::read(&path).map_err(|e| e.to_string());
+    let sha256 = match read {
+        Ok(_) if !executable(&path) => Err("it is not executable".to_string()),
+        Ok(bytes) => Ok(varve_core::manifest_digest(&bytes)),
+        Err(e) => Err(e),
+    };
+    let sha256 = match sha256 {
+        Ok(sha256) => sha256,
+        Err(why) => {
+            used.undetermined = Some(format!("{}: {why}", path.display()));
+            return used;
+        }
+    };
+    if let Some(theirs) = theirs
+        && theirs.digest == sha256
+    {
+        used.from = Some(theirs.source);
+        used.version = theirs.version;
+    }
+    used.path = Some(path.display().to_string());
+    used.sha256 = Some(sha256);
+    used
+}
+
+#[cfg(unix)]
+fn executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &std::path::Path) -> bool {
+    true
+}
+
+/// Does running `path` make a varve dispatch `name` to `pinned`?
+///
+/// A shim is this varve or another one under the tool's name. For another one
+/// the file name is only a hint, so it is asked which file it would run.
+fn is_shim_for(
+    ctx: &ProjectCtx,
+    path: &std::path::Path,
+    name: &str,
+    pinned: Option<&std::path::Path>,
+) -> bool {
+    // A shim dispatches by the name it is called under.
+    if name == "varve" || path.file_name() != Some(name.as_ref()) {
+        return false;
+    }
+    let same_file = |a: &std::path::Path, b: &std::path::Path| {
+        let size = |p| std::fs::metadata(p).map(|m| m.len()).ok();
+        size(a).is_some() && size(a) == size(b) && std::fs::read(a).ok() == std::fs::read(b).ok()
+    };
+    if std::env::current_exe().is_ok_and(|me| same_file(path, &me)) {
+        return true;
+    }
+    // Every link on the way counts: loom -> varve -> varve-0.49.0.
+    let mut link = path.to_path_buf();
+    let mut called_varve = false;
+    for _ in 0..16 {
+        let Ok(to) = std::fs::read_link(&link) else {
+            break;
+        };
+        link = link.parent().map_or(to.clone(), |dir| dir.join(&to));
+        called_varve |= link
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("varve"));
+    }
+    if !called_varve {
+        return false;
+    }
+    let answer = std::process::Command::new(&link)
+        .args(["which", name])
+        .current_dir(&ctx.root)
+        .output();
+    answer.is_ok_and(|a| {
+        let said = String::from_utf8_lossy(&a.stdout);
+        a.status.success() && said.lines().next().map(std::path::Path::new) == pinned
+    })
+}
+
+/// What a verified layer signs for one tool.
+struct SignedTool {
+    source: varve_core::toolchain::Source,
+    version: Option<String>,
+    /// For this machine.
+    digest: String,
+}
+
+/// The layer that provides the pinned `name`, the version it states and the
+/// digests it signs. `None` unless the layer verifies against its own realm's
+/// root and the stored file is what it signed.
+fn signed_source(
+    ctx: &ProjectCtx,
+    resolved: &varve_core::Resolved,
+    name: &str,
+) -> Option<SignedTool> {
+    let (_, pinned) = dispatch_target(resolved, name)?;
+    let (provider, _) = resolved
+        .qualified
+        .iter()
+        .find(|(p, path)| p.tool == name && path == pinned)?;
+    let (_, layer) = ctx.store.find_anywhere(&provider.digest).ok()??;
+    let trust = trust_for(ctx, &provider.realm)?;
+    let verifier = varve_core::PinnedKeyVerifier::from_trust(trust);
+    let platform = varve_core::host_platform();
+    let varve_core::consumer::PayloadStatus::Verified { digest, .. } =
+        varve_core::consumer::payload_status(&ctx.store, &layer, &verifier, name, &platform)
+    else {
+        return None;
+    };
+    let manifest = std::fs::read(layer.root.join("layer.json")).ok()?;
+    let manifest = varve_core::LayerManifest::parse(&manifest).ok()?;
+    // By name as well: two tools may share their bytes and not their version.
+    let entries: Vec<_> = manifest
+        .entries
+        .iter()
+        .filter(|e| e.annotations.get("eu.pulseengine.tool").map(String::as_str) == Some(name))
+        .collect();
+    Some(SignedTool {
+        source: varve_core::toolchain::Source {
+            realm: provider.realm.clone(),
+            layer: provider.layer.clone(),
+            digest: provider.digest.clone(),
+        },
+        version: entries
+            .iter()
+            .find(|e| e.digest == digest)
+            .and_then(|e| e.annotations.get("eu.pulseengine.tool.version").cloned()),
+        digest,
+    })
+}
+
+/// What a record holds beside the tools, so that nobody reads three clean
+/// lines and misses the rest. The lines come from the project's files.
+fn describe_rest(r: &varve_core::toolchain::Record) -> String {
+    use varve_core::one_line;
+    let mut out = String::new();
+    match &r.outside_installs {
+        None => out.push_str(&format!(
+            "  the build files could not be searched: {}\n",
+            one_line(r.search_error.as_deref().unwrap_or("?"))
+        )),
+        Some(lines) if !lines.is_empty() => {
+            out.push_str(&format!(
+                "  {} line(s) of the build files get a tool from elsewhere:\n",
+                lines.len()
+            ));
+            for l in lines {
+                let from = format!("{}:{} {}", l.file, l.line, l.text);
+                out.push_str(&format!("    {}\n", one_line(&from)));
+            }
+        }
+        Some(_) => {}
+    }
+    out
+}
+
+/// A record comes from another repository, so each of its lines is cleaned.
+fn describe_record(r: &varve_core::toolchain::Record) -> String {
+    use varve_core::one_line;
+    let head = format!("{} on {}, layer {}", r.project, r.platform, r.layer);
+    let mut out = one_line(&head) + "\n";
+    for t in &r.tools {
+        let line = match (&t.undetermined, &t.from, &t.sha256) {
+            (Some(why), _, _) => format!("could not be determined: {why}"),
+            (None, Some(from), Some(sha)) => format!(
+                "{} {sha} from layer {} (realm '{}')",
+                t.version.as_deref().unwrap_or("?"),
+                from.layer,
+                from.realm
+            ),
+            (None, _, sha) => format!(
+                "{} {} NOT the pinned layer's",
+                sha.as_deref().unwrap_or("?"),
+                t.path.as_deref().unwrap_or("?")
+            ),
+        };
+        out.push_str(&format!("  {}\n", one_line(&format!("{} {line}", t.tool))));
+    }
+    out
+}
+
+/// `varve compare-toolchains` (REQ-PINCHECK-001).
+fn compare_toolchains(
+    files: &[PathBuf],
+    demand: &varve_core::toolchain::Demand<'_>,
+    exceptions: Option<&std::path::Path>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let answer = compare_records(files, demand, exceptions, json);
+    // Said whatever the answer is, and also when there is none: nobody may
+    // take "identical" for more than it is.
+    let line = varve_core::toolchain::not_checked_line();
+    if json {
+        eprintln!("{line}");
+    } else {
+        println!("{line}");
+    }
+    answer
+}
+
+fn compare_records(
+    files: &[PathBuf],
+    demand: &varve_core::toolchain::Demand<'_>,
+    exceptions: Option<&std::path::Path>,
+    json: bool,
+) -> anyhow::Result<()> {
+    use varve_core::toolchain;
+    let read = |p: &std::path::Path| {
+        std::fs::read(p).with_context(|| format!("cannot read {}", p.display()))
+    };
+    let mut records = Vec::new();
+    for file in files {
+        let record =
+            toolchain::Record::parse(&read(file)?).with_context(|| file.display().to_string())?;
+        records.push(record);
+    }
+    let exceptions = match exceptions {
+        Some(file) => {
+            let text = String::from_utf8(read(file)?).context("the exceptions are not UTF-8")?;
+            toolchain::parse_exceptions(&text).with_context(|| file.display().to_string())?
+        }
+        None => Vec::new(),
+    };
+    let result = toolchain::compare(&records, demand, &exceptions);
+    if json {
+        let report = serde_json::json!({
+            "command": "compare-toolchains",
+            "identical": result.is_identical(),
+            "passes": result.passes(),
+            "not_checked": toolchain::NOT_CHECKED,
+            "projects": demand.projects,
+            "tools": demand.tools,
+            "result": result,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).expect("report serialises")
+        );
+    } else {
+        for r in &records {
+            print!("{}", describe_record(r));
+        }
+        for e in &result.excused {
+            println!(
+                "accepted until {}: {}\n  because: {}",
+                e.expires,
+                finding_line(&e.finding),
+                varve_core::one_line(&e.reason)
+            );
+        }
+        for idle in &result.idle_exceptions {
+            println!("note: the exception for {}", varve_core::one_line(idle));
+        }
+    }
+    if !result.passes() {
+        bail!(
+            "these projects do not build with identical tools:\n  {}",
+            result
+                .findings
+                .iter()
+                .map(finding_line)
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        );
+    }
+    if !json {
+        let compared = format!(
+            "{} project(s), {} tool(s)",
+            demand.projects.len(),
+            demand.tools.len()
+        );
+        match result.excused.len() {
+            0 => println!("identical: {compared}"),
+            n => println!("identical except for {n} accepted difference(s): {compared}"),
+        }
+    }
+    Ok(())
+}
+
+fn finding_line(f: &varve_core::toolchain::Finding) -> String {
+    let line = if f.tool == varve_core::toolchain::WHOLE {
+        format!("{}: {}", f.project, f.what)
+    } else {
+        format!("{}: {}: {}", f.project, f.tool, f.what)
+    };
+    varve_core::one_line(&line)
 }
 
 fn which(store: &Store, tool: &str) -> anyhow::Result<()> {
