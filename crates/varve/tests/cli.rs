@@ -1919,6 +1919,9 @@ fn a_file_of_marks_that_cannot_be_written_whole_stays_as_it_was() {
         .env("XDG_CONFIG_HOME", c.fx.root.join("none"))
         .env("VARVE_ROOT", &c.fx.root)
         .env("VARVE_TRUST_ROOT", &c.pubf)
+        // The limit would also cut off the coverage measurement's own file,
+        // and one damaged file fails the whole coverage job.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
