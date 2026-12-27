@@ -3905,7 +3905,20 @@ artifacts:
       method: test
       steps:
         - run: cargo test -p varve --test pin_check
-        - run: "cargo test -p varve-core --lib toolchain::"
+        - run: cargo test -p varve-core --lib a_third_platform_does_not_hide_two_binaries_on_one
+        - run: cargo test -p varve-core --lib equal_bytes_agree_and_one_other_binary_is_named
+        - run: cargo test -p varve-core --lib across_platforms_one_signed_layer_is_what_agrees
+        - run: cargo test -p varve-core --lib everything_unknown_counts_against_the_project
+        - run: cargo test -p varve-core --lib a_comparison_of_nothing_is_not_agreement
+        - run: cargo test -p varve-core --lib outside_installs_are_judged
+        - run: cargo test -p varve-core --lib an_exception_covers_one_thing_until_its_last_day
+        - run: cargo test -p varve-core --lib an_exception_for_one_file_leaves_the_others
+        - run: cargo test -p varve-core --lib a_difference_is_shown_also_when_everybody_is_excepted
+        - run: cargo test -p varve-core --lib an_excepted_binary_does_not_decide_what_the_others_are_held_to
+        - run: cargo test -p varve-core --lib a_record_of_another_format_or_shape_is_refused
+        - run: cargo test -p varve-core --lib exceptions_need_a_kind_a_reason_and_a_date
+        - run: cargo test -p varve-core --lib the_spellings_real_projects_use_are_found
+        - run: cargo test -p varve-core --lib build_files_are_told_from_prose
     links:
       - type: verifies
         target: REQ-PINCHECK-001
@@ -3923,7 +3936,9 @@ artifacts:
       method: automated-test
       steps:
         - run: cargo test -p varve --test known_problems
-        - run: "cargo test -p varve-core --lib linestatus::"
+        - run: cargo test -p varve-core --lib a_severity_varve_does_not_know_is_listed_first_in_its_own_words
+        - run: cargo test -p varve-core --lib the_lines_of_a_warning_stay_apart_and_an_open_ended_one_is_found
+        - run: cargo test -p varve-core --lib a_line_loses_what_hides_text_and_keeps_what_writes_it
     links:
       - type: verifies
         target: REQ-KPSHOW-001
