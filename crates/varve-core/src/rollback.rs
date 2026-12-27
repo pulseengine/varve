@@ -999,6 +999,37 @@ mod tests {
 
     // rivet: verifies REQ-MARKSAPART-001
     #[test]
+    fn a_higher_mark_in_the_older_file_becomes_an_entry_beside_the_lower_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.07.0", 3)).unwrap();
+        // An older varve accepts counter 9 of the same line.
+        let file = tmp.path().join("state/high-water-marks.json");
+        std::fs::write(&file, r#"{"2026.07": 9}"#).unwrap();
+        let mut marks = HighWaterMarks::load(tmp.path()).unwrap();
+        marks.advance(&manifest("2026.08.0", 1)).unwrap();
+        // The entry alone carries the mark, without the older file.
+        std::fs::remove_file(&file).unwrap();
+        let marks = HighWaterMarks::load(tmp.path()).unwrap();
+        assert_eq!(marks.mark(manifest("2026.07.0", 1).layer.line()), Some(9));
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_flushed_is_an_error_unless_flushing_is_not_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        sync_dir(tmp.path()).unwrap();
+        // Any other failure is reported, here a folder that is not there.
+        let gone = tmp.path().join("gone");
+        let said = sync_dir(&gone).unwrap_err().to_string();
+        assert!(said.contains("gone"), "{said}");
+        // A name with a NUL byte gives InvalidInput, as such a file system does.
+        sync_dir(Path::new("no\0folder")).unwrap();
+    }
+
+    // rivet: verifies REQ-MARKSAPART-001
+    #[test]
     fn an_older_file_that_is_still_being_written_is_waited_for() {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state");
